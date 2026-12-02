@@ -90,11 +90,13 @@ run_compute_interactive
 
 ```matlab
 cd <3.2>\matlab
-compute_all                                        % 默认目录
+compute_all                                        % 计算新数据，并自动尝试 LiDAR→雷达标定
 compute_all([], struct('root','...\takes\11-4'))   % 指定采集根目录
-compute_all([], struct('autoCalibrate', true))     % 计算后自动做 LiDAR→雷达标定
-view_take
+compute_all([], struct('autoCalibrate', false))    % 只计算雷达/深度，关闭自动标定
+auto_process_and_view                              % 计算、标定并打开最新结果
 ```
+
+采集 GUI 在采集落盘后会自动启动 MATLAB 并调用 `auto_process_and_view`；因此通常不需要再手动改外参或运行命令。若电脑未安装在常见 MATLAB 路径，GUI 会记录提示，此时仍可从 MATLAB 手动运行该入口。
 
 ### 雷达/相机对齐规则
 
@@ -107,7 +109,8 @@ view_take
 - `compute_take` 保留原始 16-bit 深度图不动，并在反投影后执行边缘飞点、小区域、固定 ROI、15 mm 体素和孤立体素清理。`res.mat` 中 `depthPts` 是清理后主点云，`depthPtsRaw` 是按 `stride` 抽样的原始审计点云，`depthFilterStats` 保存逐帧统计。播放器可切换原始/清理显示，融合始终使用清理后主点云。
 - MID-70 默认累计当前毫米波帧之前 1000 ms，可用 `'lidarWindowMs', 500` 等参数调整；第四格不读取 RGB 图片，也不需要连接相机或导出工厂标定。
 - `compute_take` 的抽样模式（`maxFrames`）必须指定 `outputFile`，防止诊断工具覆盖正式 `results/takes/*_res.mat`；正式结果会记录 `resultMode/fullFrameCount/processedFrameCount`。
-- `view_take` 默认扫描 `results/lidar_radar_calibration_*` 并使用最新的 `applicable=true` 外参；也可以显式传入 `lidarExtrinsicsFile`。未找到有效外参时仍可分别查看三类点云，融合画面会显示未启用提示，不会伪造空间叠加。
+- `compute_all` 默认在批量计算后自动运行 LiDAR→雷达标定；传入 `struct('autoCalibrate', false)` 可关闭。标定失败不会覆盖已有有效候选。
+- `auto_process_and_view` 是采集后的单命令入口：自动计算新 take、运行标定并打开最新结果。`view_take` 会递归扫描 `results`（包括 `diagnostics`）并使用最新的 `applicable=true` 外参；也可以显式传入 `lidarExtrinsicsFile`。
 - 修改外参文件后重新运行 `compute_all([], struct('force',true))`。每个结果的 `metaOut` 会保存实际使用的旋转矩阵、平移和外参状态。
 
 ## 六、工具

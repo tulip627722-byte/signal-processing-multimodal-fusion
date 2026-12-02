@@ -14,6 +14,7 @@ function view_take(resFile, varargin)
 %   view_take('..._res.mat', 'depthMinNeighbors', 1)       % 去噪时的体素半径滤波最少邻居数
 %   view_take('..._res.mat', 'lidarFgMinDistM', 0.08)      % 背景差分前景阈值(m)
 %   view_take('..._res.mat', 'lidarExtrinsicsFile', '...json')
+%   view_take('..._res.mat', 'showRadarCentroids', false) % 隐藏毫米波簇心/编号
 %
 % 操作：
 %   播放/暂停   ⏵ 按钮，或空格
@@ -54,6 +55,7 @@ ip.addParameter('maxFusionLidarPoints', 30000, @is_positive_integer);
 ip.addParameter('maxFusionDepthPoints', 20000, @is_positive_integer);
 ip.addParameter('lidarExtrinsicsFile', default_lidar_extrinsics_file(here));
 ip.addParameter('offlineFusionFile', '', @(v) ischar(v) || (isstring(v) && isscalar(v)));
+ip.addParameter('showRadarCentroids', false, @(v) (islogical(v) || isnumeric(v)) && isscalar(v));
 ip.parse(varargin{:});
 p = ip.Results;
 lidarAlign = lower(char(p.lidarWindowAlign));
@@ -113,6 +115,7 @@ st.maxFusionDepthPoints = p.maxFusionDepthPoints;
 st.lidarWindowMs = p.lidarWindowMs;
 st.lidarFgMs = p.lidarFgMs;
 st.lidarAlign = lidarAlign;
+st.showRadarCentroids = logical(p.showRadarCentroids);
 st.lidarVoxel = p.lidarVoxelM;
 st.depthFilter = logical(p.depthFilter);
 st.depthVoxel = p.depthVoxelM;
@@ -247,9 +250,15 @@ set(fig, 'WindowScrollWheelFcn', @(src, ev) onWheel(ev));
                 'Marker', 'p', 'MarkerEdgeColor', 'k');
             hFusionGuidedRadar = scatter3(ax4, NaN, NaN, NaN, 170, [.55 0 .85], 'filled', ...
                 'Marker', 'd', 'MarkerEdgeColor', 'k');
-            legend(ax4, [hFusionDepth hFusionLidar hFusionLidarFg hFusionRadar hFusionRadarCen hFusionGuidedRadar], ...
-                {'深度', 'MID-70 长窗', 'MID-70 近景', '毫米波点', '簇心', '雷达距离约束板面点'}, ...
-                'Location', 'southoutside', 'Orientation', 'horizontal');
+            if st.showRadarCentroids
+                legend(ax4, [hFusionDepth hFusionLidar hFusionLidarFg hFusionRadar hFusionRadarCen hFusionGuidedRadar], ...
+                    {'深度', 'MID-70 长窗', 'MID-70 近景', '毫米波点', '簇心', '雷达距离约束板面点'}, ...
+                    'Location', 'southoutside', 'Orientation', 'horizontal');
+            else
+                legend(ax4, [hFusionDepth hFusionLidar hFusionLidarFg hFusionRadar hFusionGuidedRadar], ...
+                    {'深度', 'MID-70 长窗', 'MID-70 近景', '毫米波点', '雷达距离约束板面点'}, ...
+                    'Location', 'southoutside', 'Orientation', 'horizontal');
+            end
         end
         rotate3d(fig, 'on');
     end
@@ -881,7 +890,11 @@ set(fig, 'WindowScrollWheelFcn', @(src, ev) onWheel(ev));
         set_fusion_cloud(hFusionDepth, depthDisplay);
         set_fusion_cloud(hFusionLidar, lidarDisplay);
         set_fusion_cloud(hFusionRadar, radarPoints);
-        draw_radar_centroids(P, lab);
+        if st.showRadarCentroids
+            draw_radar_centroids(P, lab);
+        else
+            draw_radar_centroids([], []);
+        end
         title(ax4, sprintf('三路融合  帧 %d   雷达 %d / 深度 %d / MID-70 %d（窗 %.0f ms）', ...
             S.frames(idx), size(radarPoints, 1), size(depthRadar, 1), size(LR, 1), ...
             st.lidar.windowMs));
@@ -1222,17 +1235,32 @@ end
 end
 
 function path = default_lidar_extrinsics_file(matlabDir)
-%DEFAULT_LIDAR_EXTRINSICS_FILE Select the newest applicable calibration.
+%DEFAULT_LIDAR_EXTRINSICS_FILE Select the formal installation calibration.
+%
+% The results tree contains experimental calibration candidates.  They must
+% not silently replace the measured installation geometry merely because a
+% candidate was generated more recently.  Keep the formal file beside the
+% MATLAB code and only fall back to an applicable historical candidate when
+% that file is absent (for backwards compatibility with older checkouts).
 path = '';
+formal = fullfile(matlabDir, 'lidar_radar_extrinsics.json');
+if isfile(formal)
+    path = formal;
+    return;
+end
 resultsRoot = fullfile(matlabDir, '..', 'results');
-folders = dir(fullfile(resultsRoot, 'lidar_radar_calibration_*'));
-folders = folders([folders.isdir]);
-[~, order] = sort([folders.datenum], 'descend');
-folders = folders(order);
-for index = 1:numel(folders)
-    candidate = fullfile(folders(index).folder, folders(index).name, ...
-        'lidar_radar_extrinsics_candidate.json');
-    if ~isfile(candidate), continue; end
+if ~isfolder(resultsRoot), return; end
+
+candidates = dir(fullfile(resultsRoot, '**', ...
+    'lidar_radar_extrinsics_candidate.json'));
+candidates = candidates(~[candidates.isdir]);
+if isempty(candidates), return; end
+
+% File time is the relevant freshness signal (not the parent folder name).
+[~, order] = sort([candidates.datenum], 'descend');
+candidates = candidates(order);
+for index = 1:numel(candidates)
+    candidate = fullfile(candidates(index).folder, candidates(index).name);
     try
         value = jsondecode(fileread(candidate));
         if isfield(value, 'applicable') && logical(value.applicable)

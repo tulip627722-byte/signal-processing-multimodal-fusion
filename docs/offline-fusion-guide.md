@@ -61,7 +61,7 @@ config.takeNames = ["take_01"; "take_02"; "take_03"; "take_04"; "take_05"];
 report = run_lidar_radar_auto_calibration(config);
 ~~~
 
-只使用输出中 applicable=true 的候选外参。候选文件写入 results\lidar_radar_calibration_时间戳\，不会覆盖正式 JSON。
+标定输出中的候选外参只有在 `applicable=true` 且完成独立验证后才能写入正式 `matlab/lidar_radar_extrinsics.json`。候选文件写入 `results\lidar_radar_calibration_时间戳\`，默认不会覆盖正式 JSON。
 
 ## 5. 导出 MID-70 PLY（可选）
 

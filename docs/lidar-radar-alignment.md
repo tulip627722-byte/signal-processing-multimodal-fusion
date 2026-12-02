@@ -97,7 +97,7 @@ p_radar = lidarToRadarR * p_lidar + lidarOriginInRadarM
 ## 5. 三路统一到雷达坐标
 
 ```matlab
-lidarExt = fullfile('lidar','lidar_radar_extrinsics_candidate.json');
+lidarExt = fullfile('..', 'matlab', 'lidar_radar_extrinsics.json');
 cameraExt = 'radar_camera_extrinsics.json';
 out = transform_multimodal_to_radar(lidarPoints, cameraPoints, lidarExt, cameraExt);
 ```
@@ -105,7 +105,7 @@ out = transform_multimodal_to_radar(lidarPoints, cameraPoints, lidarExt, cameraE
 - `out.lidarRadar`：MID-70 点在 ADT7880 雷达坐标系中的位置；
 - `out.cameraRadar`：深度相机点在同一雷达坐标系中的位置。
 
-只有候选 JSON 的 `applicable=true`，并通过独立姿态与整幅点云叠加检查后，才可提升为正式外参。当前仓库没有 MID-70 真机标定数据，所以没有生成正式数值。
+正式运行使用 `matlab/lidar_radar_extrinsics.json`；实验候选必须先通过 `applicable=true` 和独立整幅点云叠加检查，才允许写入正式文件。
 
 ## 6. 同批三路点云可视化
 
@@ -116,7 +116,7 @@ cd('E:\leida\radar-camera-alignment\matlab')
 addpath('lidar')
 
 takeDir = '完整take目录';
-lidarExt = fullfile('lidar', 'lidar_radar_extrinsics_candidate.json');
+lidarExt = fullfile('..', 'matlab', 'lidar_radar_extrinsics.json');
 
 result = visualize_multimodal_frame(takeDir, lidarExt, struct( ...
     'frameIndex', 1, ...
@@ -141,11 +141,11 @@ view_take(resFile, ...
     'lidarExtrinsicsFile', lidarExt)
 ```
 
-带 LiDAR 的窗口固定为深度、原生 MID-70、毫米波和三路 ADT7880 融合四格；RGB 当前帧在独立图片窗口中与帧号同步，不播放视频。外参路径可显式提供；JSON 中 `applicable=true` 才启用融合，否则前三格仍可使用，融合格只显示提示。仓库归档的候选外参位于 `docs/extrinsics/lidar-radar/lidar_radar_extrinsics_candidate.json`。
+带 LiDAR 的窗口固定为深度、原生 MID-70、毫米波和三路 ADT7880 融合四格；RGB 当前帧在独立图片窗口中与帧号同步，不播放视频。外参路径可显式提供；默认读取 `matlab/lidar_radar_extrinsics.json`。`view_take` 默认隐藏毫米波簇心编号，可用 `'showRadarCentroids', true` 打开。
 
 返回值保留三路完整点云和时间差：`result.radarPoints`、`result.lidarRadar`、`result.cameraRadar`、`result.lidarRadarDtMs`、`result.cameraRadarDtMs`。图上抽样只为提高交互速度，不会修改返回的完整数据。
 
-## 7. 2026-11-18 五组棋盘中心标定
+## 7. 2026-12-02 五组棋盘中心标定
 
 相机安装关系未改变，继续沿用正式 `camera -> radar` 外参。五组 3/4/5/6/7 m 静态数据使用彩色棋盘角点限定深度 ROI，深度板心已经位于 ADT7880 坐标；MID-70 使用同一时刻 1000 ms 累计点云提取棋盘平面中心。
 
@@ -159,11 +159,11 @@ report = calibrate_lidar_radar_checkerboards;
 
 LiDAR 棋盘中心不再由固定主距离 `±12 mm` 薄片直接求取。算法先在相机棋盘 ROI 和安装初值约束的候选区域内调用 `pcfitplane`，要求平面法向位于雷达前向 `±20°`，再用 SVD 和 MAD 迭代精修内点。内点投影到由雷达 X/Z 方向构造的平面坐标后，使用 `3%–97%` 分位边界的中点恢复完整倾斜棋盘的几何中心；深度棋盘的宽高同时限制平面区域，避免椅背或墙面被并入。测得的板面倾角只用于板心补偿和诊断，不参与 LiDAR 安装旋转估计。
 
-本次候选平移为 `[-0.1361, -0.1024, +0.0547] m`，固定轴向转换不变，旋转修正为 `0°`。五组板面倾角为 `4.33°–10.18°`，P95 平面厚度约 `6.8–10.2 mm`。倾斜补偿将拟合误差中位数从 `97.6 mm` 降至 `41.5 mm`，留一验证中位数从 `112.5 mm` 降至 `51.2 mm`；因此候选保持 `applicable=true`。3 m 组仍是误差最大的样本（约 `132.9 mm`），提升正式外参前仍应结合独立姿态验证。
+12-2-3 的五组数据对应 2–7 m 室内棋盘。平移标定候选的 LiDAR→雷达平移为 `[+0.0136, -0.1499, -0.2096] m`，固定轴向旋转不变；初值、拟合和留一误差中位数分别为 `241 mm`、`62 mm` 和 `80 mm`。正式安装文件保留实测安装平移 `[0, 0, -0.145] m`，并写入由 4 m 场景拟合、2–7 m 数据复核的约 `4.65°` 旋转补偿。
 
-结果图、候选 JSON 和对应关系 CSV 已归档到 `docs/extrinsics/lidar-radar/`：`lidar-radar-alignment-20261118.png` 是昨晚五组数据的雷达坐标投影总图，`checkerboard_centers_before_after.png` 显示实景标定前后中心，`tilt_compensation_before_after.png` 对比旧薄片中心与倾斜平面补偿中心，`lidar_radar_correspondences.csv` 保存每组平面法向、倾角、厚度、内点数和中心补偿量。原始 `results/` 目录仍被 Git 忽略，脚本不会覆盖正式外参。
+结果摘要和两张展示图见 `docs/images/20261202_lidar_radar_calibration_summary.png`、`docs/images/20261202_view_take_three_cloud_fusion.png`；对应关系 CSV、标定 JSON 和诊断图见 `docs/extrinsics/lidar-radar/`。原始 `results/` 与 `.mat` 采集文件继续被 Git 忽略。
 
-![昨晚雷达–LiDAR 对齐总图](extrinsics/lidar-radar/lidar-radar-alignment-20261118.png)
+![2026-12-02 雷达–LiDAR 对齐总图](images/20261202_lidar_radar_calibration_summary.png)
 
 ## 8. 更改安装位置后的自动标定
 
@@ -191,4 +191,4 @@ report = run_lidar_radar_auto_calibration(config);
 
 缺少 `_res.mat` 时默认自动调用 `compute_take`。每次运行使用带时间戳的新结果目录，生成候选 JSON、CSV、标定前后实景图和误差图，不覆盖正式外参。
 
-批处理也支持串联计算与标定：`compute_all([], struct('autoCalibrate', true))` 会先按共享安装配置计算所有 take，再调用 `run_lidar_radar_auto_calibration`。随后直接运行 `view_take`，它会自动选择 `results/lidar_radar_calibration_*` 中最新的 `applicable=true` 候选；若本次标定失败，则继续使用最近一次有效候选。
+批处理也支持串联计算与标定：`compute_all([], struct('autoCalibrate', true))` 会先按共享安装配置计算所有 take，再调用 `run_lidar_radar_auto_calibration`。正式融合和 `view_take` 默认读取 `matlab/lidar_radar_extrinsics.json`；实验候选不会因为时间更新而自动覆盖正式安装外参。

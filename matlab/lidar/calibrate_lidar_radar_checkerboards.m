@@ -13,7 +13,8 @@ if nargin < 2 || isempty(resultsRoot)
     resultsRoot = fullfile(projectRoot, 'results', 'takes');
 end
 if nargin < 3 || isempty(outputDir)
-    outputDir = fullfile(fileparts(resultsRoot), 'lidar_radar_calibration_20261118');
+    outputDir = fullfile(fileparts(resultsRoot), ...
+        ['lidar_radar_calibration_' char(datetime('now', 'Format', 'yyyyMMdd_HHmmss'))]);
 end
 if nargin < 4, opts = struct(); end
 opts = defaults(opts);
@@ -360,7 +361,7 @@ title(axisHandle,sprintf('R correction %.2f° | t [%+.3f %+.3f %+.3f] m', ...
     rotation_angle_deg(rotation*opts.initialRotation.'),translation));
 axisHandle=nexttile(layout); bar(axisHandle,[beforeError afterError loo]*1000);
 grid(axisHandle,'on'); ylabel(axisHandle,'板心三维误差 / mm');
-set(axisHandle,'XTick',1:numel(samples),'XTickLabel',erase({samples.name},'20261118_'),'XTickLabelRotation',20);
+set(axisHandle,'XTick',1:numel(samples),'XTickLabel',{samples.name},'XTickLabelRotation',20);
 legend(axisHandle,{'安装初值','五组拟合后','留一验证'},'Location','northwest');
 title(axisHandle,sprintf('中位：初值 %.0f mm，拟合 %.0f mm，留一 %.0f mm', ...
     median(beforeError)*1000,median(afterError)*1000,median(loo)*1000));
@@ -382,11 +383,11 @@ figureHandle=figure('Color','w','Position',[50 50 1450 700],'Visible','off');
 layout=tiledlayout(1,2,'TileSpacing','compact','Padding','compact');
 axisHandle=nexttile(layout); bar(axisHandle,[thinError planeError]); grid(axisHandle,'on');
 ylabel(axisHandle,'板心三维误差 / mm'); legend(axisHandle,{'旧固定距离薄片','倾斜平面补偿'},'Location','best');
-set(axisHandle,'XTick',1:numel(samples),'XTickLabel',erase({samples.name},'20261118_'),'XTickLabelRotation',20);
+set(axisHandle,'XTick',1:numel(samples),'XTickLabel',{samples.name},'XTickLabelRotation',20);
 title(axisHandle,sprintf('拟合误差中位：%.0f → %.0f mm',median(thinError),median(planeError)));
 axisHandle=nexttile(layout); yyaxis(axisHandle,'left'); bar(axisHandle,shift); ylabel(axisHandle,'板心补偿位移 / mm');
 yyaxis(axisHandle,'right'); plot(axisHandle,tilt,'o-','LineWidth',1.8); ylabel(axisHandle,'板面倾角 / deg');
-grid(axisHandle,'on'); set(axisHandle,'XTick',1:numel(samples),'XTickLabel',erase({samples.name},'20261118_'),'XTickLabelRotation',20);
+grid(axisHandle,'on'); set(axisHandle,'XTick',1:numel(samples),'XTickLabel',{samples.name},'XTickLabelRotation',20);
 title(axisHandle,'倾角只修正板心，不修改传感器安装旋转');
 title(layout,'MID-70 倾斜标定板补偿前后对比','FontSize',16);
 exportgraphics(figureHandle,outputPath,'Resolution',170); close(figureHandle);

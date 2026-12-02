@@ -42,19 +42,23 @@
 
 ### 本次主线交付内容
 
-1. **雷达–LiDAR 标定**：完成 ADT7880 与 Livox MID-70 的统一坐标框架、棋盘平面提取、平移标定和留一验证。候选外参与结果图已归档到 [docs/extrinsics/lidar-radar/](docs/extrinsics/lidar-radar/)，算法与复现说明见 [docs/lidar-radar-alignment.md](docs/lidar-radar-alignment.md) 及 `matlab/lidar/`。
+1. **雷达–LiDAR 标定**：完成 ADT7880 与 Livox MID-70 的统一坐标框架、棋盘平面提取、平移标定和留一验证。12-2-3 的正式安装外参保存在 `matlab/lidar_radar_extrinsics.json`，结果摘要见 [docs/images/20261202_lidar_radar_calibration_summary.png](docs/images/20261202_lidar_radar_calibration_summary.png)，算法与复现说明见 [docs/lidar-radar-alignment.md](docs/lidar-radar-alignment.md) 及 `matlab/lidar/`。
 2. **多模态采集程序**：提供 C# WinForms 采集上位机，统一记录雷达 ADC、RGB、深度和 MID-70 数据，包含设备预检、时间轴、丢包统计、回放与无硬件自测。入口见 [capture/README.md](capture/README.md)。
 3. **离线点云融合**：MATLAB 处理雷达距离–多普勒、CFAR、近场 Bartlett、聚类，并将深度与 MID-70 统一变换到 ADT7880 坐标系。播放器和批处理入口见 [matlab/view_take.m](matlab/view_take.m)、[matlab/compute_all.m](matlab/compute_all.m)。
 
 ![离线三路点云融合示例](docs/images/offline-pointcloud-fusion.png)
 
-### 昨晚雷达–LiDAR 对齐结果
+### 2026-12-02 雷达–LiDAR 对齐与三点云融合结果
 
-下面这张图是昨晚 3–7 m 五组棋盘数据生成的雷达坐标投影结果：橙色为 LiDAR 安装测量初值，青色为标定后的 LiDAR 板心，绿色为深度棋盘中心。
+12-2-3 使用 2–7 m 五组静态棋盘数据。标定前板心误差中位数为 241 mm，平移拟合后为 62 mm，整组留一验证中位数为 80 mm；五组均满足当前适用性门限。正式运行时使用安装测量的 LiDAR 平移 `[0, 0, -0.145] m`，并采用 12-2-3 数据验证得到的约 4.65° 斜装旋转补偿。
 
-![雷达–LiDAR 标定前后对齐结果](docs/extrinsics/lidar-radar/lidar-radar-alignment-20261118.png)
+![2026-12-02 雷达–LiDAR 标定结果](docs/images/20261202_lidar_radar_calibration_summary.png)
 
-图中红色为毫米波点云，绿色为深度相机点云，蓝色为 MID-70 点云；融合显示仅使用已通过适用性检查的 LiDAR→雷达候选外参。
+三点云融合画面中，深度相机、MID-70 与毫米波点云均已转换到 ADT7880 坐标系；墙体、地面和棋盘区域的整体轮廓基本重合，残余差异主要来自毫米波稀疏性、LiDAR 1000 ms 累计窗口和不同传感器的时间采样。
+
+完整文字结论见 [2026-12-02 标定与三点云融合结论](docs/20261202-calibration-conclusion.md)。
+
+![2026-12-02 三点云融合结果](docs/images/20261202_view_take_three_cloud_fusion.png)
 
 ### 1. 实现毫米波雷达与相机的坐标对齐
 
@@ -74,7 +78,7 @@
 
 ### 测试状态
 
-- **离线雷达–LiDAR 标定**：已使用 3–7 m 五组采集数据完成候选外参拟合与留一验证，结果已归档到 `docs/extrinsics/lidar-radar/`。
+- **离线雷达–LiDAR 标定**：已使用 2–7 m 五组 12-2-3 采集数据完成拟合与留一验证；正式外参由 `matlab/lidar_radar_extrinsics.json` 管理，旧的 11-18 标定归档已移除。
 - **采集程序**：C# 程序可编译，并已通过无硬件合成链路的大部分自测；真实设备状态以现场连接和 `meta.json` 为准。
 - **实时真机融合**：仍需在目标机器上确认 MID-70、ADT7880 和相机的实时连接、时间同步与断流恢复。
 

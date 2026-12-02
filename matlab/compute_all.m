@@ -22,7 +22,9 @@ if isfield(opts, 'force')
     opts = rmfield(opts, 'force');
 end
 
-autoCalibrate = false;
+% Keep the complete capture -> process -> LiDAR calibration workflow enabled
+% by default. Pass struct('autoCalibrate', false) for radar/depth-only runs.
+autoCalibrate = true;
 if isfield(opts, 'autoCalibrate')
     autoCalibrate = logical(opts.autoCalibrate);
     opts = rmfield(opts, 'autoCalibrate');

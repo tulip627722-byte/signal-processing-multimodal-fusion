@@ -50,8 +50,9 @@ else
         results.cancelled = true;
         return;
     end
-    opts.root = rootDir;
-    compute_all([], opts);
+    % Finish the multimodal workflow automatically: compute results,
+    % calibrate LiDAR->radar, and open view_take with the newest valid result.
+    auto_process_and_view('root', rootDir);
     results.mode = 'batch';
     results.output = rootDir;
     msgbox(sprintf('批量计算完成。\n\n结果目录：%s', ...
