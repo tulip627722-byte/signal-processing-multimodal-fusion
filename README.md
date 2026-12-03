@@ -38,49 +38,52 @@
 
 ---
 
-## 二、目前进展
+## 二、已完成成果
 
-### 本次主线交付内容
+### 1. 相机–毫米波雷达标定
 
-1. **雷达–LiDAR 标定**：完成 ADT7880 与 Livox MID-70 的统一坐标框架、棋盘平面提取、平移标定和留一验证。12-2-3 的正式安装外参保存在 `matlab/lidar_radar_extrinsics.json`，结果摘要见 [docs/images/20261202_lidar_radar_calibration_summary.png](docs/images/20261202_lidar_radar_calibration_summary.png)，算法与复现说明见 [docs/lidar-radar-alignment.md](docs/lidar-radar-alignment.md) 及 `matlab/lidar/`。
-2. **多模态采集程序**：提供 C# WinForms 采集上位机，统一记录雷达 ADC、RGB、深度和 MID-70 数据，包含设备预检、时间轴、丢包统计、回放与无硬件自测。入口见 [capture/README.md](capture/README.md)。
-3. **离线点云融合**：MATLAB 处理雷达距离–多普勒、CFAR、近场 Bartlett、聚类，并将深度与 MID-70 统一变换到 ADT7880 坐标系。播放器和批处理入口见 [matlab/view_take.m](matlab/view_take.m)、[matlab/compute_all.m](matlab/compute_all.m)。
+已完成深度相机到 ADT7880 雷达坐标系的外参标定与投影验证。
 
-![离线三路点云融合示例](docs/images/offline-pointcloud-fusion.png)
+- 相机坐标：X 向右、Y 向下、Z 向前；雷达坐标：X 向右、Y 向前、Z 向上。
+- 正式外参留出板心误差由 `0.473 m` 降至 `0.150 m`。
+- 五组实验平均三维误差由 `0.359 m` 降至 `0.102 m`，留一验证 `4 / 5` 组达到 `0.15 m` 门限。
 
-### 2026-12-02 雷达–LiDAR 对齐与三点云融合结果
+![相机–毫米波雷达坐标对齐前后](docs/extrinsics/alignment_before_after.png)
 
-12-2-3 使用 2–7 m 五组静态棋盘数据。标定前板心误差中位数为 241 mm，平移拟合后为 62 mm，整组留一验证中位数为 80 mm；五组均满足当前适用性门限。正式运行时使用安装测量的 LiDAR 平移 `[0, 0, -0.145] m`，并采用 12-2-3 数据验证得到的约 4.65° 斜装旋转补偿。
+![相机目标中心补偿与留一验证](docs/experiments/2026-11-05/center_alignment_before_after.png)
 
-![2026-12-02 雷达–LiDAR 标定结果](docs/images/20261202_lidar_radar_calibration_summary.png)
+### 2. LiDAR–毫米波雷达标定（2026-12-02）
 
-三点云融合画面中，深度相机、MID-70 与毫米波点云均已转换到 ADT7880 坐标系；墙体、地面和棋盘区域的整体轮廓基本重合，残余差异主要来自毫米波稀疏性、LiDAR 1000 ms 累计窗口和不同传感器的时间采样。
+使用 `12-2-3` 的 2–7 m 五组室内静态棋盘数据，完成 Livox MID-70 到 ADT7880 的外参标定。
 
-完整文字结论见 [2026-12-02 标定与三点云融合结论](docs/20261202-calibration-conclusion.md)。
+- 标定前板心误差中位数：`241 mm`。
+- 平移拟合后误差中位数：`62 mm`。
+- 整组留一验证误差中位数：`80 mm`，满足当前 `150 mm` 适用性门限。
+- 正式安装平移为 `[0, 0, -0.145] m`，并补偿约 `4.65°` 的安装斜角。
+
+正式外参文件为 `matlab/lidar_radar_extrinsics.json`。
+
+![2026-12-02 LiDAR–毫米波雷达标定汇总](docs/images/20261202_lidar_radar_calibration_summary.png)
+
+### 3. 三点云统一与融合
+
+深度相机、MID-70 和毫米波点云均转换到 ADT7880 坐标系。墙体、地面和棋盘区域的整体轮廓基本重合，毫米波稀疏点能够落在对应目标附近。剩余差异主要来自毫米波点数稀疏、LiDAR `1000 ms` 累积窗口和传感器采样时刻差异。
 
 ![2026-12-02 三点云融合结果](docs/images/20261202_view_take_three_cloud_fusion.png)
 
-### 1. 实现毫米波雷达与相机的坐标对齐
+### 4. 多模态采集与自动处理
 
-已完成 ADT7880 毫米波雷达与相机的外参标定与坐标投影验证：正式外参留出板心误差由 `0.473 m` 降至 `0.150 m`，五组实验平均三维误差由 `0.359 m` 降至 `0.102 m`，留一验证 `4 / 5` 组达到 `0.15 m` 门限。
+- C# WinForms 上位机统一采集雷达 ADC、RGB、深度和 MID-70 数据，并记录帧时间轴、丢包和设备状态。
+- MATLAB 完成距离–多普勒、CFAR、近场 Bartlett、聚类和点云转换。
+- `auto_process_and_view` 可串联执行数据处理、LiDAR 标定和 `view_take` 播放；正式外参不会被未通过验证的实验候选自动覆盖。
 
-![雷达-相机坐标对齐前后](docs/extrinsics/alignment_before_after.png)
+![多模态采集与可视化上位机](docs/images/multiview-dashboard.png)
 
-![目标中心补偿前后对比](docs/experiments/2026-11-05/center_alignment_before_after.png)
+完整结论见 [2026-12-02 标定与三点云融合结论](docs/20261202-calibration-conclusion.md)，复现说明见 [docs/lidar-radar-alignment.md](docs/lidar-radar-alignment.md)。
 
-![留一验证结果](docs/extrinsics/holdout_validation.png)
+### 当前状态与下一步
 
-### 2. 改良采集程序，实现可视化 GUI
-
-在原采集程序基础上完成可靠性改良与四窗口可视化上位机，单窗口 `2×2` 同步展示 RGB、深度伪彩、ADT7880 距离谱与点云，预览与原始数据落盘解耦，为后期**实时点云直接多模态重合**做铺垫。
-
-![四窗口可视化上位机](docs/images/multiview-dashboard.png)
-
-### 测试状态
-
-- **离线雷达–LiDAR 标定**：已使用 2–7 m 五组 12-2-3 采集数据完成拟合与留一验证；正式外参由 `matlab/lidar_radar_extrinsics.json` 管理，旧的 11-18 标定归档已移除。
-- **采集程序**：C# 程序可编译，并已通过无硬件合成链路的大部分自测；真实设备状态以现场连接和 `meta.json` 为准。
-- **实时真机融合**：仍需在目标机器上确认 MID-70、ADT7880 和相机的实时连接、时间同步与断流恢复。
+项目已完成多传感器采集、时间轴记录、相机标定、LiDAR 标定、三点云统一坐标和离线融合验证。下一步重点是动态目标、硬件级时间同步、室外/粉尘/振动环境，以及实时延迟和连续稳定性测试。
 
 ---
 
