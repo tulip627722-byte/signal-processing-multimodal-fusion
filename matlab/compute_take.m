@@ -5,8 +5,8 @@ function [resFile, summary] = compute_take(takeDir, opts)
 %   compute_take(takeDir, struct('stride',4,'eps',0.25,'minPts',3,'floorZ',-1.15))
 %
 % 做的事（只算不画）：
-%   1) 读 radar_adc.mat，逐帧拼回原始 ADC
-%   2) 调 algorithm\process_final（3.0 主链：8T 检测 + 1T 门限 + 自写近场 Bartlett）
+%   1) 新 SDK take 直接读 radar/*.npy；历史 take 读取 radar_adc.mat
+%   2) SDK 点云统一为 [X Y Z 强度 距离 速度]；历史 ADC 调 process_final
 %   3) 调 algorithm\cluster_points 做 DBSCAN
 %   4) 按 align.csv 找同一时刻的深度/彩色帧，反投影成带颜色的点云
 %   5) 全部存进 results\<take>_res.mat，交给 view_take 播
@@ -45,24 +45,33 @@ if isfield(meta, 'depth') && isfield(meta.depth, 'depthScaleMetersPerUnit')
     depthScale = meta.depth.depthScaleMetersPerUnit;
 end
 
-% ---------------- 雷达 ADC ----------------
-S = load(fullfile(takeDir, 'radar_adc.mat'), 'ADCData');
-adt = S.ADCData;
-per = 2048;
-payloadBytes = numel(adt{1, 4});
-
-ids = zeros(size(adt, 1), 1);
-for i = 1:size(adt, 1)
-    v = adt{i, 2}; if iscell(v) && numel(v) == 1, v = v{1}; end
-    ids(i) = double(v(1));
+% ---------------- 雷达输入 ----------------
+% 板端实时点云 take 直接读取 radar/*.npy；历史 ADC take 继续走原 FFT 链。
+pointCloudMode = isfile(fullfile(takeDir, 'radar_pointcloud.csv')) && ...
+    isfolder(fullfile(takeDir, 'radar'));
+adt = []; sortedIds = []; sortIdx = []; per = 2048; payloadBytes = 0;
+if pointCloudMode
+    radarRows = read_pointcloud_index(fullfile(takeDir, 'radar_pointcloud.csv'));
+    done = (1:numel(radarRows))';
+    fullFrameCount = numel(done);
+    if fullFrameCount == 0, error('radar_pointcloud.csv 里没有完整点云帧'); end
+else
+    S = load(fullfile(takeDir, 'radar_adc.mat'), 'ADCData');
+    adt = S.ADCData;
+    payloadBytes = numel(adt{1, 4});
+    ids = zeros(size(adt, 1), 1);
+    for i = 1:size(adt, 1)
+        v = adt{i, 2}; if iscell(v) && numel(v) == 1, v = v{1}; end
+        ids(i) = double(v(1));
+    end
+    [sortedIds, sortIdx] = sort(ids);
+    fidx = floor(sortedIds / per) + 1;
+    [uf, ~, grp] = unique(fidx);
+    cnt = accumarray(grp, 1);
+    done = sort(uf(cnt == per));
+    if isempty(done), error('radar_adc.mat 里没有完整帧'); end
+    fullFrameCount = numel(done);
 end
-[sortedIds, sortIdx] = sort(ids);
-fidx = floor(sortedIds / per) + 1;
-[uf, ~, grp] = unique(fidx);
-cnt = accumarray(grp, 1);
-done = sort(uf(cnt == per));
-if isempty(done), error('radar_adc.mat 里没有完整帧'); end
-fullFrameCount = numel(done);
 if ~isempty(o.maxFrames) && numel(done) > o.maxFrames
     sel = round(linspace(1, numel(done), o.maxFrames));
     done = done(sel);
@@ -93,15 +102,26 @@ ms = zeros(nF, 1); radarT = nan(nF, 1);
 
 for i = 1:nF
     f = done(i);
-    raw = assemble(adt, sortedIds, sortIdx, f, per, payloadBytes);
-
     t0 = tic;
-    try
-        [P, ~] = process_final(raw, cfg);
-        [lab, cl] = cluster_points(P, o.eps, o.minPts);
-    catch ex
-        fprintf(2, '  帧 %d 算法失败：%s\n', f, ex.message);
-        P = zeros(0, 6); lab = zeros(0, 1); cl = struct('n', {});
+    if pointCloudMode
+        rawPointCloud = read_npy_float32(fullfile(takeDir, radarRows(f).File));
+        if size(rawPointCloud,2) ~= 6, error('雷达点云 %s 不是 N×6', radarRows(f).File); end
+        % 盘上 SDK 格式：[x y z intensity radial_velocity cluster]。
+        % MATLAB 历史处理结果统一格式：[x y z intensity range velocity]。
+        % 必须在这里重排，否则下游会把簇号当速度、把速度当距离。
+        lab = round(rawPointCloud(:,6));
+        rangeM = sqrt(sum(double(rawPointCloud(:,1:3)).^2, 2));
+        P = [rawPointCloud(:,1:4), cast(rangeM, 'like', rawPointCloud), rawPointCloud(:,5)];
+        cl = unique(lab(lab > 0));
+    else
+        raw = assemble(adt, sortedIds, sortIdx, f, per, payloadBytes);
+        try
+            [P, ~] = process_final(raw, cfg);
+            [lab, cl] = cluster_points(P, o.eps, o.minPts);
+        catch ex
+            fprintf(2, '  帧 %d 算法失败：%s\n', f, ex.message);
+            P = zeros(0, 6); lab = zeros(0, 1); cl = struct('n', {});
+        end
     end
     ms(i) = toc(t0) * 1000;
     pts{i} = P; labels{i} = lab; nClusters(i) = numel(cl);
@@ -110,7 +130,11 @@ for i = 1:nF
     if isempty(row)
         row = max(1, min(numel(al.radar), round(i / nF * numel(al.radar))));
     end
-    radarT(i) = al.radarT(row);
+    if pointCloudMode
+        radarT(i) = radarRows(f).RelMs;
+    else
+        radarT(i) = al.radarT(row);
+    end
     depthFrame(i) = al.depth(row);
     colorFrame(i) = al.color(row);
     depthDt(i) = al.depthDt(row);
@@ -172,10 +196,12 @@ metaOut = struct('takeDir', takeDir, 'takeName', takeName, ...
                  'fullFrameCount', fullFrameCount, 'processedFrameCount', nF, ...
                  'eps', o.eps, 'minPts', o.minPts, ...
                  'cfg', cfg, 'createdAt', datestr(now, 'yyyy-mm-dd HH:MM:SS'), ...
-                 'algorithm', '3.0 process_final + angle_nf_bartlett（无 MEX 测角）');
+                 'radarPointSchema', '[X Y Z intensity range velocity]', ...
+                 'radarLabelSource', ternary(pointCloudMode, 'PDC board cluster id', 'local DBSCAN'), ...
+                 'algorithm', ternary(pointCloudMode, 'ADT7880 SDK board realtime point cloud (PDC)', '3.0 process_final + angle_nf_bartlett（无 MEX 测角）'));
 % 源数据时间戳：用来判断 res.mat 是不是过期了
 stamp = 0;
-stampFiles = {'radar_adc.mat', 'meta.json', 'align.csv'};
+stampFiles = {'radar_adc.mat', 'radar_pointcloud.csv', 'meta.json', 'align.csv'};
 for ii = 1:numel(stampFiles)
     fp = fullfile(takeDir, stampFiles{ii});
     if isfile(fp)
@@ -269,6 +295,19 @@ end
 function rows = read_align(path)
 rows = struct('radar', [], 'radarT', [], 'depth', [], 'color', [], ...
               'depthDt', [], 'colorDt', []);
+alignedPath = fullfile(fileparts(path), 'aligned_frames.csv');
+if isfile(alignedPath)
+    T = readtable(alignedPath, 'TextType', 'string');
+    if ~isempty(T)
+        rows.radar = double(T.radar_frame);
+        rows.radarT = double(T.radar_center_t_ms);
+        rows.depth = double(T.depth_frame);
+        rows.depthDt = double(T.depth_dt_ms);
+        rows.color = double(T.color_frame);
+        rows.colorDt = double(T.color_dt_ms);
+        return;
+    end
+end
 if isfile(path)
     fid = fopen(path, 'r'); fgetl(fid);
     A = textscan(fid, '%f%f%f%f%f%f', 'Delimiter', ','); fclose(fid);
@@ -290,6 +329,48 @@ raw = zeros(payloadBytes, per, 'uint8');
 for i = 1:per
     raw(:, i) = uint8(adt{sortIdx(p1 + i - 1), 4}(:));
 end
+end
+
+function rows = read_pointcloud_index(path)
+fid = fopen(path, 'r'); if fid < 0, error('打不开 %s', path); end
+cleanup = onCleanup(@() fclose(fid)); fgetl(fid);
+C = textscan(fid, '%f%f%s%f%f%f%s', 'Delimiter', ',');
+rows = struct('File', {}, 'RelMs', {});
+for i = 1:numel(C{1})
+    file = strrep(C{7}{i}, '\', '/');
+    if startsWith(file, 'radar/', 'IgnoreCase', true)
+        rows(i).File = file;
+    else
+        rows(i).File = ['radar/' file];
+    end
+    rows(i).RelMs = C{5}(i);
+end
+end
+
+function A = read_npy_float32(path)
+fid = fopen(path, 'rb'); if fid < 0, error('打不开雷达 NPY：%s', path); end
+cleanup = onCleanup(@() fclose(fid));
+magic = fread(fid, 6, '*uint8')';
+if numel(magic) ~= 6 || ~isequal(magic, uint8([147 78 85 77 80 89]))
+    error('不是 NPY 文件：%s', path);
+end
+ver = fread(fid, 2, '*uint8')';
+if isempty(ver) || ver(1) ~= 1, error('只支持 NPY v1.0：%s', path); end
+n = fread(fid, 1, '*uint16'); header = char(fread(fid, double(n), '*uint8')');
+if isempty(strfind(header, '''descr'': ''<f4''')) || isempty(strfind(header, '''fortran_order'': False'))
+    error('NPY 必须是 little-endian float32 C-order：%s', path);
+end
+tok = regexp(header, 'shape'': \((\d+)\s*,\s*(\d+)\)', 'tokens', 'once');
+if isempty(tok), error('NPY shape 无法解析：%s', path); end
+rows = str2double(tok{1}); cols = str2double(tok{2});
+if cols ~= 6, error('雷达 NPY 必须为 N×6：%s', path); end
+data = fread(fid, rows*cols, '*single');
+if numel(data) ~= rows*cols, error('NPY 数据长度不完整：%s', path); end
+A = reshape(data, [cols rows])';
+end
+
+function value = ternary(condition, yes, no)
+if condition, value = yes; else, value = no; end
 end
 
 % ============================================================

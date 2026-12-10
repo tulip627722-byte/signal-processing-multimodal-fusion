@@ -14,8 +14,8 @@ addpath(here, '-begin');
 results = struct('mode', '', 'cancelled', false, 'output', []);
 
 mode = questdlg('请选择计算方式', '雷达数据计算', ...
-    '单组：选择 radar_adc.mat', '批量：选择采集父目录', '取消', ...
-    '单组：选择 radar_adc.mat');
+    '单组：选择 take 目录', '批量：选择采集父目录', '取消', ...
+    '单组：选择 take 目录');
 if isempty(mode) || strcmp(mode, '取消')
     results.cancelled = true;
     return;
@@ -28,15 +28,11 @@ if cancelled
 end
 
 if startsWith(mode, '单组')
-    [fileName, takeDir] = uigetfile( ...
-        {'radar_adc.mat', '雷达采集文件 (radar_adc.mat)'; '*.mat', 'MAT 文件 (*.mat)'}, ...
-        '选择一次采集中的 radar_adc.mat');
-    if isequal(fileName, 0)
+    takeDir = uigetdir(fileparts(here), ...
+        '选择一次采集目录（含 radar_pointcloud.csv 或 radar_adc.mat）');
+    if isequal(takeDir, 0)
         results.cancelled = true;
         return;
-    end
-    if ~strcmpi(fileName, 'radar_adc.mat')
-        error('请选择采集目录中的 radar_adc.mat，当前选择：%s', fileName);
     end
     validate_take_dir(takeDir);
     [resFile, summary] = compute_take(takeDir, opts);
@@ -83,9 +79,13 @@ end
 end
 
 function validate_take_dir(takeDir)
-required = {'radar_adc.mat', 'meta.json', 'manifest.csv'};
+required = {'meta.json', 'manifest.csv'};
 missing = required(~cellfun(@(f) isfile(fullfile(takeDir, f)), required));
 if ~isempty(missing)
     error('所选目录缺少采集文件：%s', strjoin(missing, ', '));
+end
+if ~isfile(fullfile(takeDir, 'radar_pointcloud.csv')) && ...
+        ~isfile(fullfile(takeDir, 'radar_adc.mat'))
+    error('所选目录既没有 SDK 点云索引 radar_pointcloud.csv，也没有历史 radar_adc.mat。');
 end
 end

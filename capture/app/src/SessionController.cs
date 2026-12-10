@@ -22,10 +22,12 @@ namespace Acquire
         public int DurationSeconds = 10;
         public bool RadarEnabled = true;
         public bool RadarSynthetic;
-        public bool RadarAc880Mode;
-        public string LocalIp = "192.168.220.10";
-        public int LocalPort = 8080;
-        public string BoardIp = "192.168.220.100";
+        public bool RadarSdkPointCloudMode;
+        /// <summary>Vitis/FPGA 固件：先采满 DDR，随后一次性通过 UDP 批量回传。</summary>
+        public bool RadarFpgaDevelopmentMode;
+        public string LocalIp = RadarNetwork.SdkListenIp;
+        public int LocalPort = RadarNetwork.SdkPort;
+        public string BoardIp = RadarNetwork.SdkBoardIp;
         /// <summary>UART 控制端口；留空 = 自动挑选。</summary>
         public string SerialPortName = "";
         /// <summary>UART 波特率，老 GUI 默认 115200。</summary>
@@ -97,6 +99,7 @@ namespace Acquire
         private Timebase _tb;
         private TakeWriter _take;
         private RadarSink _radar;
+        private RealtimePointCloudSink _realtimeRadar;
         private SerialControl _serial;
         private readonly object _serialGate = new object();
         private List<PortCandidate> _serialCandidates = new List<PortCandidate>();
@@ -107,6 +110,7 @@ namespace Acquire
         private int _serialPauseSent;
         private int _radarRestartAttempts;
         private bool _radarEverHealthy;
+        private bool _radarBatchTimedOut;
         private long _lastRadarPacketCount;
         private double _lastRadarProgressAt;
         private double _nextRadarRecoveryAt;
@@ -182,6 +186,7 @@ namespace Acquire
             _serialSendsOnCandidate = 0;
             _radarRestartAttempts = 0;
             _radarEverHealthy = false;
+            _radarBatchTimedOut = false;
             _lastRadarPacketCount = 0;
             _lastRadarProgressAt = 0;
             _nextRadarRecoveryAt = 0;
@@ -286,12 +291,16 @@ namespace Acquire
                 {
                     try
                     {
-                        if (o.RadarAc880Mode)
+                        if (o.RadarSdkPointCloudMode)
                         {
-                            RadarNetwork.ValidateLocalAddress("192.168.221.100");
-                            StartAc880Serial(o);
-                            _radarHealth = "AC880 点云采集中";
-                            EmitLog("毫米波模式：AC880 实时点云（192.168.221.2 -> 192.168.221.100:5001）");
+                            RadarNetwork.ValidateLocalAddress(RadarNetwork.SdkHostIp);
+                            _realtimeRadar = new RealtimePointCloudSink(_take, _tb, _radarPointCloudPreview,
+                                EmitLog, RadarNetwork.SdkListenIp, RadarNetwork.SdkPort, RadarNetwork.SdkBoardIp,
+                                delegate(RadarFrameStat stat) { if (_alignment != null) _alignment.AddRadar(stat); });
+                            _realtimeRadar.Start();
+                            StartAdt7880Sdk(o);
+                            _radarHealth = "ADT7880 SDK 点云采集中";
+                            EmitLog("毫米波模式：ADT7880 SDK 实时点云（192.168.221.2 -> 本机 0.0.0.0:5001；网卡 192.168.221.100/24）");
                         }
                         else
                         {
@@ -300,8 +309,10 @@ namespace Acquire
                                 o.LocalIp = RadarNetwork.ValidateLocalAddress(o.LocalIp);
                                 EmitLog("雷达网络检查：" + RadarNetwork.Describe(o.LocalIp));
                             }
+                            if (o.RadarFpgaDevelopmentMode) PrepareFpgaDevelopmentSerial(o);
                             _radar = new RadarSink(_take, _tb, o.PacketsPerFrame, o.PayloadBytes, EmitLog,
-                                _radarPreview, _radarPointCloudPreview);
+                                o.RadarFpgaDevelopmentMode ? null : _radarPreview,
+                                o.RadarFpgaDevelopmentMode ? null : _radarPointCloudPreview);
                             _radar.Start(o.LocalIp, o.LocalPort, o.BoardIp);
                             if (o.RadarSynthetic)
                             {
@@ -311,6 +322,7 @@ namespace Acquire
                                 _radarHealth = "合成数据运行";
                                 EmitLog("毫米波雷达使用 UDP 合成源（演示/测试）");
                             }
+                            else if (o.RadarFpgaDevelopmentMode) SendFpgaDevelopmentStart();
                             else StartSerial(o);
                         }
                     }
@@ -393,25 +405,35 @@ namespace Acquire
                     {
                         try
                         {
-                            if (!o.RadarSynthetic)
+                            if (!o.RadarSynthetic && !o.RadarSdkPointCloudMode)
                             {
                                 o.LocalIp = RadarNetwork.ValidateLocalAddress(o.LocalIp);
                                 EmitLog("雷达网络检查：" + RadarNetwork.Describe(o.LocalIp));
                             }
-                            _radar = new RadarSink(_take, _tb, o.PacketsPerFrame, o.PayloadBytes, EmitLog,
-                                _radarPreview, _radarPointCloudPreview,
-                                delegate(RadarFrameStat stat) { if (_alignment != null) _alignment.AddRadar(stat); });
-                            _radar.Start(o.LocalIp, o.LocalPort, o.BoardIp);
-                            if (o.RadarSynthetic)
+                            if (o.RadarSdkPointCloudMode)
                             {
-                                _syntheticRadar = new SyntheticRadar(o.LocalIp, o.LocalPort, o.PacketsPerFrame,
-                                    o.PayloadBytes, 10, 0, 0, 0, true);
-                                _syntheticRadar.Start();
-                                _radarHealth = "合成数据运行";
+                                RadarNetwork.ValidateLocalAddress(RadarNetwork.SdkHostIp);
+                                _realtimeRadar = new RealtimePointCloudSink(_take, _tb, _radarPointCloudPreview, EmitLog,
+                                    RadarNetwork.SdkListenIp, RadarNetwork.SdkPort, RadarNetwork.SdkBoardIp,
+                                    delegate(RadarFrameStat stat) { if (_alignment != null) _alignment.AddRadar(stat); });
+                                _realtimeRadar.Start();
+                                StartAdt7880Sdk(o);
+                                _radarHealth = "ADT7880 SDK 点云采集中";
                             }
-                            else StartSerial(o);
-                            _alignmentRadarStartMs = _tb.ElapsedMs;
-                            EmitLog("ADC 雷达已启动，正式采集计时从雷达启动时刻开始");
+                            else
+                            {
+                                if (o.RadarFpgaDevelopmentMode) PrepareFpgaDevelopmentSerial(o);
+                                _radar = new RadarSink(_take, _tb, o.PacketsPerFrame, o.PayloadBytes, EmitLog, null, null,
+                                    delegate(RadarFrameStat stat) { if (_alignment != null) _alignment.AddRadar(stat); });
+                                _radar.Start(o.LocalIp, o.LocalPort, o.BoardIp);
+                                if (o.RadarSynthetic) { _syntheticRadar = new SyntheticRadar(o.LocalIp, o.LocalPort, o.PacketsPerFrame, o.PayloadBytes, 10, 0, 0, 0, true); _syntheticRadar.Start(); _radarHealth = "合成数据运行"; }
+                                else if (o.RadarFpgaDevelopmentMode) SendFpgaDevelopmentStart();
+                                else StartSerial(o);
+                            }
+                            _alignmentRadarStartMs = o.RadarSdkPointCloudMode && _realtimeRadar != null
+                                ? _realtimeRadar.Snapshot().FirstRelMs : _tb.ElapsedMs;
+                            _recordStartUtc = _tb.UtcFromRelMs(_alignmentRadarStartMs);
+                            EmitLog("三路已就绪，正式采集计时从首个完整正常雷达帧开始");
                         }
                         catch (Exception ex)
                         {
@@ -433,9 +455,18 @@ namespace Acquire
                 {
                     double elapsed = o.FrameAlignmentEnabled && !double.IsNaN(_alignmentRadarStartMs)
                         ? (_tb.ElapsedMs - _alignmentRadarStartMs) / 1000.0 : _tb.ElapsedSeconds;
-                    if (elapsed >= o.DurationSeconds) break;
-                    if (_radar != null && !o.RadarSynthetic && !o.RadarAc880Mode) MonitorRadar(o, elapsed);
-                    MonitorOptionalStreams(elapsed);
+                    bool fpgaBatchActive = o.RadarFpgaDevelopmentMode && _radar != null &&
+                        !o.RadarSynthetic && !o.RadarSdkPointCloudMode;
+                    if (fpgaBatchActive)
+                    {
+                        if (MonitorFpgaDevelopmentRadar(elapsed)) break;
+                    }
+                    else
+                    {
+                        if (elapsed >= o.DurationSeconds) break;
+                        if (_radar != null && !o.RadarSynthetic && !o.RadarSdkPointCloudMode) MonitorRadar(o, elapsed);
+                    }
+                    MonitorStreams(o, elapsed);
                     if (!cameraRecordingConfirmed && _camera != null)
                     {
                         CameraCaptureStats cameraNow = _camera.Snapshot();
@@ -450,8 +481,10 @@ namespace Acquire
                         {
                             cameraRecordingConfirmed = true;
                             _cameraRuntimeWarning = true;
-                            EmitLog("警告：相机进入记录后 3 秒仍未完整落盘（彩色 " + cameraNow.ColorFrames +
-                                    " 帧，深度 " + cameraNow.DepthFrames + " 帧），其它传感器继续采集");
+                            string message = "相机进入记录后 3 秒仍未完整落盘（彩色 " + cameraNow.ColorFrames +
+                                " 帧，深度 " + cameraNow.DepthFrames + " 帧）";
+                            if (o.FrameAlignmentEnabled) throw new InvalidOperationException(message);
+                            EmitLog("警告：" + message);
                         }
                     }
                     Thread.Sleep(25);
@@ -479,6 +512,8 @@ namespace Acquire
                     _lidar.Stop();
                     _lidarStats = _lidar.Snapshot();
                 }
+                if (_realtimeRadar != null)
+                    _realtimeRadar.Stop();
                 if (_radar != null)
                 {
                     _radarSummary = _radar.Stop();
@@ -524,6 +559,11 @@ namespace Acquire
                 {
                     try { _camera.Dispose(); } catch { }
                     _camera = null;
+                }
+                if (_realtimeRadar != null)
+                {
+                    try { _realtimeRadar.Dispose(); } catch { }
+                    _realtimeRadar = null;
                 }
                 if (_radar != null)
                 {
@@ -590,33 +630,119 @@ namespace Acquire
             _nextRadarRecoveryAt = 1.0;
         }
 
-        private void StartAc880Serial(SessionOptions o)
+        /// <summary>
+        /// FPGA 开发固件不是实时流：Start 后先将约 25 秒 ADC 数据采入 DDR，采满后才批量发 UDP。
+        /// 启动阶段只允许发送一次 Start；不能运行实时流模式的 Pause/Start 看门狗。
+        /// </summary>
+        private void PrepareFpgaDevelopmentSerial(SessionOptions o)
         {
-            List<PortCandidate> candidates = string.IsNullOrEmpty(o.SerialPortName)
+            _serialCandidates = string.IsNullOrEmpty(o.SerialPortName)
                 ? SerialControl.AutoCandidates()
-                : new List<PortCandidate> { new PortCandidate(o.SerialPortName, "AC880 雷达控制串口") };
-            if (candidates.Count == 0) throw new InvalidOperationException("AC880 模式未发现雷达控制串口（README 默认 COM3）");
-            foreach (PortCandidate candidate in candidates)
+                : new List<PortCandidate> { new PortCandidate(o.SerialPortName, "用户指定") };
+            if (_serialCandidates.Count == 0)
+                throw new InvalidOperationException("FPGA 开发模式未发现雷达控制串口（当前硬件应为 CP210x / COM3）");
+
+            foreach (PortCandidate candidate in _serialCandidates)
             {
                 SerialControl serial = new SerialControl(EmitLog);
                 string error;
                 if (!serial.TryOpen(candidate.Name, o.SerialBaud, out error))
                 {
                     serial.Dispose();
-                    EmitLog("AC880 模式串口 " + candidate.Name + " 打开失败：" + error);
+                    EmitLog("FPGA 开发模式串口 " + candidate.Name + " 打开失败：" + error);
                     continue;
                 }
+
                 _serial = serial;
                 _serialPortUsed = candidate.Name;
+
+                // Pause 是切换命令，当前暂停状态又不可查询。Stop/Pause/等待/Pause/等待
+                // 可以同时清理“正在采样”和“卡在暂停”两种旧状态，最后的 Start 会清掉空闲态 pause 标志。
                 if (_serial.SendStop()) _serialPauseSent++;
-                EmitLog("AC880 启动前已发 Stop D001，等待 750 ms 清理上次会话");
+                if (_serial.SendPause()) _serialPauseSent++;
                 Thread.Sleep(750);
-                if (!_serial.SendStart()) throw new InvalidOperationException("AC880 模式无法向 " + candidate.Name + " 发送 Start D000");
-                _serialStartSent++;
-                EmitLog("AC880 模式已发 Start D000，等待实时点云");
+                if (_serial.SendPause()) _serialPauseSent++;
+                Thread.Sleep(750);
+                EmitLog("FPGA 开发模式已清理上一轮状态；接下来打开 UDP 后再发 Start");
                 return;
             }
-            throw new InvalidOperationException("AC880 模式无法打开任何雷达控制串口");
+            throw new InvalidOperationException("FPGA 开发模式无法打开任何雷达控制串口");
+        }
+
+        private void SendFpgaDevelopmentStart()
+        {
+            if (_serial == null || !_serial.IsOpen || !_serial.SendStart())
+                throw new InvalidOperationException("FPGA 开发模式无法向 " + _serialPortUsed + " 发送 Start D000");
+            _serialStartSent++;
+            _radarHealth = "FPGA 正在采集 DDR，等待批量回传";
+            _message = _radarHealth;
+            EmitLog("毫米波模式：FPGA 开发固件（DDR 先采后传）；UDP 已就绪并已发唯一一次 Start D000，期间不自动重启");
+        }
+
+        private void StartAdt7880Sdk(SessionOptions o)
+        {
+            if (string.IsNullOrEmpty(o.SerialPortName))
+                throw new InvalidOperationException("请选择 ADT7880 控制串口（当前硬件通常为 CP210x COM3）");
+
+            DateTime heartbeatDeadline = DateTime.UtcNow.AddSeconds(5);
+            while (!_stopRequested && DateTime.UtcNow < heartbeatDeadline)
+            {
+                if (_realtimeRadar != null && _realtimeRadar.Snapshot().PeerOnline) break;
+                Thread.Sleep(50);
+            }
+            if (_realtimeRadar == null || !_realtimeRadar.Snapshot().PeerOnline)
+                throw new InvalidOperationException(
+                    "5 秒内没有收到 ADT7880 板端心跳。请确认网线接 PS 网口、电脑网卡为 192.168.221.100/24、" +
+                    "板端为 192.168.221.2，并确认 BOOT.BIN 已正常启动。");
+
+            SerialControl serial = new SerialControl(EmitLog);
+            string error;
+            if (!serial.TryOpen(o.SerialPortName, o.SerialBaud, out error))
+            {
+                serial.Dispose();
+                throw new InvalidOperationException("无法打开 ADT7880 控制串口 " + o.SerialPortName + "：" + error);
+            }
+            _serial = serial;
+            _serialPortUsed = o.SerialPortName;
+            if (_serial.SendStop()) _serialPauseSent++;
+            EmitLog("ADT7880 SDK 启动前已发 Stop D001，等待 750 ms 排空上一会话");
+            Thread.Sleep(750);
+            _realtimeRadar.ArmFrameSession();
+            if (!_serial.SendStart()) throw new InvalidOperationException("无法向 " + o.SerialPortName + " 发送 Start D000");
+            _serialStartSent++;
+            EmitLog("ADT7880 SDK 已发 Start D000，等待 LVDS READY 和首个完整正常点云帧");
+            WaitForAdt7880SdkReady();
+        }
+
+        private void WaitForAdt7880SdkReady()
+        {
+            bool lvdsReady = false;
+            DateTime deadline = DateTime.UtcNow.AddSeconds(30);
+            while (!_stopRequested && DateTime.UtcNow < deadline)
+            {
+                if (_serial != null)
+                {
+                    foreach (string line in _serial.ReadAvailableLines())
+                    {
+                        EmitLog("UART " + line);
+                        if (line.IndexOf("LVDS READY", StringComparison.OrdinalIgnoreCase) >= 0) lvdsReady = true;
+                        if (line.IndexOf("LVDS TRAINING FAILED", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("Z5 PIPELINE FAULT", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            line.IndexOf("zero-sample timeout", StringComparison.OrdinalIgnoreCase) >= 0)
+                            throw new InvalidOperationException("ADT7880 板端启动失败：" + line);
+                    }
+                }
+                RealtimePointCloudStats stats = _realtimeRadar == null ? null : _realtimeRadar.Snapshot();
+                if (lvdsReady && stats != null && stats.Frames > 0)
+                {
+                    EmitLog("ADT7880 SDK 就绪：LVDS READY，首个完整正常点云已接收");
+                    return;
+                }
+                Thread.Sleep(25);
+            }
+            throw new InvalidOperationException(lvdsReady
+                ? "LVDS READY 后 30 秒内没有收到完整正常点云"
+                : "30 秒内没有看到 LVDS READY；请检查 COM 口和板端训练日志");
         }
 
         private void MonitorRadar(SessionOptions o, double elapsed)
@@ -668,32 +794,91 @@ namespace Acquire
             _nextRadarRecoveryAt = elapsed + 1.0;
         }
 
-        private void MonitorOptionalStreams(double elapsed)
+        /// <summary>
+        /// 返回 true 表示本轮批量回传已经结束（或等待首包超时），会话可以收尾。
+        /// </summary>
+        private bool MonitorFpgaDevelopmentRadar(double elapsed)
         {
+            const double FirstPacketTimeoutSeconds = 90.0;
+            const double DrainIdleSeconds = 5.0;
+            long packets = _radar.ReceivedPacketsNow;
+            if (packets > _lastRadarPacketCount)
+            {
+                bool first = !_radarEverHealthy;
+                _lastRadarPacketCount = packets;
+                _lastRadarProgressAt = elapsed;
+                _radarEverHealthy = true;
+                _radarHealth = "FPGA 批量回传中";
+                _message = "记录中（FPGA 批量回传 " + packets + " 包）";
+                if (first)
+                    EmitLog("FPGA DDR 采集完成，收到首个 ADC 包；开始接收批量 UDP，不按界面时长提前停止");
+                return false;
+            }
+
+            if (!_radarEverHealthy)
+            {
+                _radarHealth = "FPGA 正在采集 DDR，等待批量回传";
+                _message = _radarHealth + "（" + elapsed.ToString("0.0") + " s）";
+                if (elapsed < FirstPacketTimeoutSeconds) return false;
+
+                if (!_radarBatchTimedOut)
+                {
+                    _radarBatchTimedOut = true;
+                    _radarRuntimeWarning = true;
+                    _radarError = "FPGA 开发模式等待 90 秒仍未收到有效 ADC UDP 数据";
+                    _radarHealth = "等待批量回传超时";
+                    EmitLog("警告：" + _radarError + "；将保存相机/LiDAR 已采数据并结束本轮");
+                }
+                return true;
+            }
+
+            double idle = elapsed - _lastRadarProgressAt;
+            _radarHealth = "FPGA 批量回传中（等待尾包）";
+            if (idle < DrainIdleSeconds) return false;
+            _radarHealth = "FPGA 批量回传完成";
+            EmitLog("FPGA 批量 UDP 已连续 " + DrainIdleSeconds.ToString("0") + " 秒无新包，按完整回传结束，共收到 " + packets + " 包");
+            return true;
+        }
+
+        private void MonitorStreams(SessionOptions o, double elapsed)
+        {
+            double nowMs = _tb == null ? elapsed * 1000.0 : _tb.ElapsedMs;
             if (_camera != null && !_cameraRuntimeWarning)
             {
                 CameraCaptureStats camera = _camera.Snapshot();
                 bool colorDisconnected = _cameraOption != null && _cameraOption.HasColor && camera.ColorFrames > 0 &&
-                    elapsed * 1000.0 - camera.LastColorRelMs >= 3000.0;
+                    nowMs - camera.LastColorRelMs >= 3000.0;
                 bool depthDisconnected = _cameraOption != null && _cameraOption.HasDepth && camera.DepthFrames > 0 &&
-                    elapsed * 1000.0 - camera.LastDepthRelMs >= 3000.0;
+                    nowMs - camera.LastDepthRelMs >= 3000.0;
                 if (colorDisconnected || depthDisconnected || !string.IsNullOrEmpty(camera.LastError))
                 {
                     _cameraRuntimeWarning = true;
-                    EmitLog("警告：相机" + (colorDisconnected || depthDisconnected ? "超过 3 秒没有新帧" : "采集故障：" + camera.LastError) +
-                            "，其它传感器继续采集");
+                    string message = "相机" + (colorDisconnected || depthDisconnected ? "超过 3 秒没有新帧" : "采集故障：" + camera.LastError);
+                    if (o.FrameAlignmentEnabled) throw new InvalidOperationException(message);
+                    EmitLog("警告：" + message);
                 }
             }
             if (_lidar != null && !_lidarRuntimeWarning)
             {
                 LidarCaptureStats lidar = _lidar.Snapshot();
                 bool noData = elapsed >= 3.0 && lidar.Batches == 0;
-                bool disconnected = lidar.Batches > 0 && elapsed * 1000.0 - lidar.LastRelMs >= 3000.0;
+                bool disconnected = lidar.Batches > 0 && nowMs - lidar.LastRelMs >= 3000.0;
                 if (noData || disconnected || !string.IsNullOrEmpty(lidar.Error))
                 {
                     _lidarRuntimeWarning = true;
-                    EmitLog("警告：LiDAR " + (noData ? "3 秒内没有点云" : (disconnected ? "超过 3 秒没有新点云" : "采集故障：" + lidar.Error)) +
-                            "，其它传感器继续采集");
+                    string message = "LiDAR " + (noData ? "3 秒内没有点云" : (disconnected ? "超过 3 秒没有新点云" : "采集故障：" + lidar.Error));
+                    if (o.FrameAlignmentEnabled) throw new InvalidOperationException(message);
+                    EmitLog("警告：" + message);
+                }
+            }
+            if (o.RadarSdkPointCloudMode && _realtimeRadar != null)
+            {
+                RealtimePointCloudStats radar = _realtimeRadar.Snapshot();
+                if (!string.IsNullOrEmpty(radar.Error)) throw new InvalidOperationException(radar.Error);
+                if (radar.Frames > 0 && nowMs - radar.LastRelMs >= 3000.0)
+                {
+                    _radarRuntimeWarning = true;
+                    throw new InvalidOperationException("ADT7880 SDK 点云超过 3 秒没有完整正常帧");
                 }
             }
         }
@@ -731,10 +916,12 @@ namespace Acquire
             SerialControl serial = _serial;
             if (serial != null && serial.IsOpen)
             {
-                if (_options != null && _options.RadarAc880Mode)
+                if (_options != null && (_options.RadarSdkPointCloudMode || _options.RadarFpgaDevelopmentMode))
                 {
                     if (serial.SendStop()) _serialPauseSent++;
-                    EmitLog("AC880 模式已发 Stop D001；下一轮独立采集前需按 README 重启 AC880");
+                    EmitLog(_options.RadarFpgaDevelopmentMode
+                        ? "FPGA 开发模式已发 Stop D001"
+                        : "ADT7880 SDK 模式已发 Stop D001，点云正在排空");
                 }
                 else if (serial.SendPause()) _serialPauseSent++;
             }
@@ -750,6 +937,7 @@ namespace Acquire
             catch { }
             try
             {
+                if (_realtimeRadar != null) _realtimeRadar.Stop();
                 if (_radar != null) _radarSummary = _radar.Stop();
             }
             catch { }
@@ -777,6 +965,7 @@ namespace Acquire
         private void WriteOutputs(SessionOptions o)
         {
             RadarSummary radar = _radarSummary;
+            RealtimePointCloudStats realtimeRadar = _realtimeRadar == null ? null : _realtimeRadar.Snapshot();
             CameraCaptureStats cam = _cameraStats;
             double duration = _actualSeconds <= 0 ? 0 : _actualSeconds;
 
@@ -816,15 +1005,35 @@ namespace Acquire
             meta.Add("timebase", timebase);
 
             JsonObject radarObj = new JsonObject();
-            bool radarAvailable = radar != null && radar.ReceivedPackets > 0;
+            bool radarAvailable = (radar != null && radar.ReceivedPackets > 0) || (realtimeRadar != null && realtimeRadar.Frames > 0);
             radarObj.Add("requested", o.RadarEnabled);
             radarObj.Add("enabled", radarAvailable);
             radarObj.Add("available", radarAvailable);
             radarObj.Add("source", !o.RadarEnabled ? null : (o.RadarSynthetic ? "synthetic-udp" : "ADT7880"));
+            radarObj.Add("captureMode", o.RadarFpgaDevelopmentMode ? "fpga-ddr-diagnostic" : (o.RadarSdkPointCloudMode ? "adt7880-sdk-pointcloud" : "legacy-realtime-udp"));
+            radarObj.Add("completionPolicy", o.RadarFpgaDevelopmentMode ? "first-packet timeout, then receive until 5 s idle" : "requested duration");
+            radarObj.Add("firstPacketTimeoutSeconds", o.RadarFpgaDevelopmentMode ? 90 : 0);
+            radarObj.Add("batchDrainIdleSeconds", o.RadarFpgaDevelopmentMode ? 5 : 0);
             radarObj.Add("startupError", string.IsNullOrEmpty(_radarError) ? null : (object)_radarError);
             radarObj.Add("packetsPerFrame", o.PacketsPerFrame);
             radarObj.Add("payloadBytes", o.PayloadBytes);
-            if (radar != null)
+            if (realtimeRadar != null)
+            {
+                radarObj.Add("frames", realtimeRadar.Frames);
+                radarObj.Add("completeFrames", realtimeRadar.Frames);
+                radarObj.Add("partialFrames", 0);
+                radarObj.Add("missingFrames", realtimeRadar.MissingFrames);
+                radarObj.Add("receivedPackets", realtimeRadar.Datagrams);
+                radarObj.Add("invalidPackets", realtimeRadar.InvalidDatagrams);
+                radarObj.Add("missingPackets", realtimeRadar.MissingFrames);
+                radarObj.Add("lossRate", realtimeRadar.Frames + realtimeRadar.MissingFrames == 0 ? 0 : Math.Round(realtimeRadar.MissingFrames / (double)(realtimeRadar.Frames + realtimeRadar.MissingFrames), 6));
+                radarObj.Add("fps", Math.Round(realtimeRadar.Fps > 0 ? realtimeRadar.Fps : (duration > 0 ? realtimeRadar.Frames / duration : 0), 3));
+                radarObj.Add("pointCloudDir", "radar");
+                radarObj.Add("pointCloudIndex", "radar_pointcloud.csv");
+                radarObj.Add("pointCloudFormat", "float32 little-endian N×6: x,y,z,intensity,radial_velocity,cluster");
+                radarObj.Add("matFile", null);
+            }
+            else if (radar != null)
             {
                 radarObj.Add("frames", radar.FramesSeen);
                 radarObj.Add("completeFrames", radar.FramesComplete);
@@ -891,7 +1100,7 @@ namespace Acquire
         serialObj.Add("startSent", _serialStartSent);
         serialObj.Add("pauseSent", _serialPauseSent);
         serialObj.Add("recoveryAttempts", _radarRestartAttempts);
-        serialObj.Add("note", "UART 只发控制帧（Start 0xD000 / Pause 0xD002），ADC 数据走 UDP");
+        serialObj.Add("note", "UART 只发控制帧（Start 0xD000 / Stop 0xD001 / Pause 0xD002），ADC 数据走 UDP");
         meta.Add("serial", serialObj);
 
             JsonObject color = new JsonObject();
@@ -975,7 +1184,9 @@ namespace Acquire
             else if (!radarAvailable)
                 warnings.Add("雷达未收到任何数据包，radar_adc.mat 未生成");
             if (_radarError.Length > 0) warnings.Add("雷达启动失败：" + _radarError);
-            if (_radarRuntimeWarning) warnings.Add("毫米波雷达记录期间超过 3 秒没有有效 ADC 数据，其它传感器已继续采集");
+            if (_radarRuntimeWarning) warnings.Add(o.RadarFpgaDevelopmentMode
+                ? "FPGA 开发模式等待批量 ADC 回传超时"
+                : "毫米波雷达记录期间超过 3 秒没有有效 ADC 数据，其它传感器已继续采集");
             if (!cameraRequested) warnings.Add("RGB-D 相机未启用");
             if (_cameraError.Length > 0) warnings.Add("相机启动失败：" + _cameraError);
             if (_cameraRuntimeWarning) warnings.Add("相机记录开始后 3 秒内未完整落盘，其它传感器已继续采集");
@@ -999,6 +1210,7 @@ namespace Acquire
             bool realCamera = o.Camera != null && o.Camera.Kind != CameraKind.Null;
             bool validForCalibration = radarAvailable && lidarAvailable && cameraAvailable &&
                 cam.ColorFrames > 0 && cam.DepthFrames > 0 && realCamera && !o.RadarSynthetic &&
+                !o.RadarFpgaDevelopmentMode &&
                 !o.LidarSynthetic && string.IsNullOrEmpty(o.LidarReplayDirectory) && _error.Length == 0 &&
                 string.IsNullOrEmpty(_radarError) && string.IsNullOrEmpty(_lidarError) &&
                 string.IsNullOrEmpty(_cameraError) && string.IsNullOrEmpty(lidarRuntimeError);
@@ -1006,6 +1218,15 @@ namespace Acquire
 
             if (_alignment != null) _alignment.Write(_take.Directory);
             _take.WriteAll(meta);
+            if (o.RadarSdkPointCloudMode && cam != null && cam.ColorFrames > 0)
+            {
+                try
+                {
+                    AsfExporter.Export(_take.Directory, o.CalibrationInstallation, EmitLog);
+                    EmitLog("ASF 导出完成：" + Path.Combine(_take.Directory, "asf_export", "frames.json"));
+                }
+                catch (Exception ex) { EmitLog("警告：ASF 导出失败：" + ex.Message); }
+            }
             EmitLog("manifest / meta 已写入，共 " + _take.RowCount + " 行");
         }
 
@@ -1033,7 +1254,8 @@ namespace Acquire
             {
                 s.ElapsedSeconds = tb.ElapsedSeconds;
                 int duration = _options == null ? 0 : _options.DurationSeconds;
-                s.RemainingSeconds = Math.Max(0, duration - s.ElapsedSeconds);
+                s.RemainingSeconds = _options != null && _options.RadarFpgaDevelopmentMode
+                    ? 0 : Math.Max(0, duration - s.ElapsedSeconds);
             }
 
             RadarSink radar = _radar;
@@ -1050,6 +1272,15 @@ namespace Acquire
                 s.RadarFrames = _radarSummary.FramesSeen;
                 s.RadarPackets = _radarSummary.ReceivedPackets;
                 s.RadarMissing = _radarSummary.MissingPackets;
+            }
+            RealtimePointCloudSink realtime = _realtimeRadar;
+            if (realtime != null)
+            {
+                RealtimePointCloudStats rs = realtime.Snapshot();
+                s.RadarFrames = rs.Frames;
+                s.RadarPackets = rs.Datagrams;
+                s.RadarMissing = rs.MissingFrames;
+                s.RadarFps = rs.Fps > 0 ? rs.Fps : (s.ElapsedSeconds > 0 ? rs.Frames / s.ElapsedSeconds : 0);
             }
 
             CameraCapture camera = _camera;

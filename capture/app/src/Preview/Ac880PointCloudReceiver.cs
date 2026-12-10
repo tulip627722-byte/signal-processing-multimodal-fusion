@@ -7,7 +7,7 @@ using System.Threading;
 
 namespace Acquire
 {
-    internal sealed class Ac880PointCloudReceiver : IDisposable
+    internal sealed class Adt7880PointCloudReceiver : IDisposable
     {
         private const uint Magic = 0x31434450;
         private const uint GoodStatus = 0x44344452;
@@ -51,7 +51,7 @@ namespace Acquire
             public uint BoardTimestamp;
         }
 
-        public Ac880PointCloudReceiver(Action<string> log)
+        public Adt7880PointCloudReceiver(Action<string> log)
         {
             _log = log ?? delegate { };
         }
@@ -65,13 +65,13 @@ namespace Acquire
             }
             catch (Exception ex)
             {
-                SetStatus("AC880 点云不可用：本机网卡未配置 192.168.221.100/24");
-                _log("AC880 实时点云未启动：" + ex.Message);
+                SetStatus("ADT7880 SDK 点云不可用：本机网卡未配置 192.168.221.100/24");
+                _log("ADT7880 SDK 点云未启动：" + ex.Message);
                 return;
             }
             _stop = false;
-            SetStatus("正在监听 AC880 点云 192.168.221.100:5001");
-            _thread = new Thread(ReceiveLoop) { IsBackground = true, Name = "Acquire AC880 point cloud" };
+            SetStatus("正在监听 ADT7880 SDK 点云 0.0.0.0:5001");
+            _thread = new Thread(ReceiveLoop) { IsBackground = true, Name = "Acquire ADT7880 SDK point cloud" };
             _thread.Start();
         }
 
@@ -97,7 +97,7 @@ namespace Acquire
                 missing = _missingFrames;
                 bad = _badFrames;
                 status = online && now - _lastFrameMs > 2500.0
-                    ? "AC880 已连接，等待完整点云帧"
+                    ? "ADT7880 已连接，等待完整点云帧"
                     : _status;
             }
         }
@@ -109,9 +109,9 @@ namespace Acquire
                 Socket socket = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
                 socket.ReceiveBufferSize = 4 * 1024 * 1024;
                 socket.ReceiveTimeout = 500;
-                socket.Bind(new IPEndPoint(IPAddress.Parse("192.168.221.100"), 5001));
+                socket.Bind(new IPEndPoint(IPAddress.Any, 5001));
                 _socket = socket;
-                _log("AC880 实时点云：监听 UDP 192.168.221.100:5001，只接受 " + DefaultSourceIp);
+                _log("ADT7880 SDK 点云：监听 UDP 0.0.0.0:5001，只接受 " + DefaultSourceIp);
                 byte[] buffer = new byte[2048];
                 while (!_stop)
                 {
@@ -126,7 +126,7 @@ namespace Acquire
                     catch (SocketException ex)
                     {
                         if (!_stop && ex.SocketErrorCode != SocketError.TimedOut)
-                            SetStatus("AC880 点云接收错误：" + ex.Message);
+                            SetStatus("ADT7880 点云接收错误：" + ex.Message);
                     }
                     CleanupExpired(_clock.Elapsed.TotalMilliseconds);
                 }
@@ -135,8 +135,8 @@ namespace Acquire
             {
                 if (!_stop)
                 {
-                    SetStatus("AC880 点云监听失败：" + ex.Message);
-                    _log("AC880 实时点云启动失败：" + ex.Message);
+                    SetStatus("ADT7880 点云监听失败：" + ex.Message);
+                    _log("ADT7880 SDK 点云启动失败：" + ex.Message);
                 }
             }
             finally
@@ -172,12 +172,12 @@ namespace Acquire
                 lock (_gate)
                 {
                     _txErrors = status;
-                    _status = "AC880 心跳正常，等待雷达点云";
+                    _status = "ADT7880 心跳正常，等待雷达点云";
                 }
                 return;
             }
 
-            if (totalWord > 200 || countWord > maxPacketPoints || offsetWord + countWord > totalWord ||
+            if (totalWord > 300 || countWord > maxPacketPoints || offsetWord + countWord > totalWord ||
                 clusterCount > totalWord || length != headerBytes + (int)countWord * pointWords * 4 ||
                 (totalWord > 0 && countWord == 0))
             {
@@ -253,7 +253,7 @@ namespace Acquire
                 _lastFrameMs = nowMs;
                 _frames++;
                 if (slot.Status != GoodStatus) _badFrames++;
-                _status = "AC880 实时点云" + (slot.Version == 2 ? "，DBSCAN " + slot.ClusterCount + " 簇" : "") +
+                _status = "ADT7880 SDK 实时点云" + (slot.Version == 2 ? "，板端分簇 " + slot.ClusterCount + " 簇" : "") +
                     (_txErrors > 0 ? "，发送错误 " + _txErrors : "");
                 _recentFrames.Enqueue(new FrameStamp { Sequence = slot.Sequence, BoardTimestamp = slot.BoardTimestamp });
                 while (_recentFrames.Count > 46) _recentFrames.Dequeue();

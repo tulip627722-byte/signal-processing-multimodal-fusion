@@ -39,11 +39,23 @@ rf = rf(ord);
 frameCsv = fullfile(takeDir, 'radar_frames.csv');
 if isfile(frameCsv)
     M = readmatrix(frameCsv, 'NumHeaderLines', 1);
-    M = M(:, 1:3);
-    good = all(isfinite(M), 2);
-    M = M(good, :);
-    rf = M(:, 1);
-    rt = mean(M(:, 2:3), 2);
+    if ~isempty(M) && size(M, 2) >= 3
+        M = M(:, 1:3);
+        good = all(isfinite(M), 2);
+        M = M(good, :);
+        if ~isempty(M)
+            rf = M(:, 1);
+            rt = mean(M(:, 2:3), 2);
+        end
+    end
+end
+% SDK 旧版 take 可能留下只有表头的 radar_frames.csv。点云索引逐帧
+% 实时写入，遇到这种情况用它恢复雷达帧号和主机接收时间。
+pointCloudCsv = fullfile(takeDir, 'radar_pointcloud.csv');
+if isempty(rf) && isfile(pointCloudCsv)
+    P = readtable(pointCloudCsv, 'TextType', 'string');
+    rf = double(P.sequence);
+    rt = double(P.t_rel_ms);
 end
 dt = tms(di); df = frame(di);
 ct = tms(ci); cf = frame(ci);

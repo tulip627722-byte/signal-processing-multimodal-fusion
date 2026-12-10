@@ -140,6 +140,8 @@ namespace Acquire
                         LocalIp = "127.0.0.1",
                         LocalPort = port,
                         BoardIp = "",
+                        // 自检的 ADC 来自本进程 SyntheticRadar，不应探测或占用现场真实串口。
+                        SerialPortName = "COM255",
                         PacketsPerFrame = options.Packets,
                         PayloadBytes = options.Payload,
                         Camera = synthetic,
@@ -195,6 +197,7 @@ namespace Acquire
                 SelfTestRunnerCloud.VerifyClouds(log, takeDir, validation);
                 VerifyRadarPreview(log, validation);
                 VerifyLidar(log, takeDir, validation);
+                Adt7880SdkSelfTest.Run(root, log, validation);
 
                 log("");
                 log(validation.Ok ? "SELF-TEST PASSED" : "SELF-TEST FAILED（" + validation.Failed.Count + " 项）");

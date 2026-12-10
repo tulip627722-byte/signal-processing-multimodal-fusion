@@ -251,17 +251,25 @@ namespace Acquire
             ValidateCloud(v, takeDir, depthObj, byStream);
             ValidateLidar(v, takeDir, lidarObj, byStream);
 
-            // ---------------- 雷达：MAT + radar_frames.csv ----------------
+            // ---------------- 雷达：SDK 点云或历史 ADC + radar_frames.csv ----------------
             long received = (long)GetDouble(radarObj, "receivedPackets", -1);
             long missing = (long)GetDouble(radarObj, "missingPackets", -1);
             int radarFrames = (int)GetDouble(radarObj, "frames", -1);
+            string captureMode = GetString(radarObj, "captureMode", "");
+            string pointCloudIndex = Path.Combine(takeDir, "radar_pointcloud.csv");
+            bool pointCloudMode = captureMode == "adt7880-sdk-pointcloud" || File.Exists(pointCloudIndex);
 
             if (radarRequired)
                 v.Require(received > 0, "meta.radar.receivedPackets > 0（" + received + "）");
             else
-                v.Note("雷达未启用（meta.radar.enabled=false），跳过 MAT / radar_frames 校验");
-            if (radarRequired) v.Require(File.Exists(matPath), "radar_adc.mat 存在");
-            if (File.Exists(matPath))
+                v.Note("雷达未启用（meta.radar.enabled=false），跳过雷达文件校验");
+            if (pointCloudMode)
+            {
+                ValidateRadarPointCloud(v, takeDir, pointCloudIndex, radarFrames, byStream);
+                v.Require(!File.Exists(matPath), "ADT7880 SDK 点云 take 不生成 radar_adc.mat");
+            }
+            else if (radarRequired) v.Require(File.Exists(matPath), "历史 ADC take 的 radar_adc.mat 存在");
+            if (!pointCloudMode && File.Exists(matPath))
             {
                 try
                 {
@@ -330,14 +338,23 @@ namespace Acquire
                     sumMissing += row.Missing;
                 }
                 v.Require(radarRows.Count == radarFrames, "radar_frames.csv 帧数 = meta.radar.frames（" + radarRows.Count + "）");
-                v.Require(sumReceived == received, "radar_frames.csv 收包合计 = meta.radar.receivedPackets（" + sumReceived + "）");
-                v.Require(sumMissing == missing, "radar_frames.csv 丢包合计 = meta.radar.missingPackets（" + sumMissing + "）");
-                v.Note("雷达丢包率：" + (missing + received == 0 ? 0 : 100.0 * missing / (missing + received)).ToString("0.0000") +
-                       "%（含尾帧截断），排除尾帧后：" +
-                       (100.0 * GetDouble(radarObj, "lossRateExcludingTail", 0)).ToString("0.0000") +
-                       "%，尾帧 #" + (int)GetDouble(radarObj, "lastFrameNumber", 0) + " 收到 " +
-                       (int)GetDouble(radarObj, "lastFrameReceived", 0) + "/" +
-                       (int)GetDouble(radarObj, "lastFrameExpected", 0));
+                if (pointCloudMode)
+                {
+                    v.Require(sumReceived == radarFrames, "SDK radar_frames.csv 每个完整正常帧登记一次（" + sumReceived + "）");
+                    v.Require(sumMissing == 0, "SDK 已保存帧全部完整");
+                    v.Note("SDK 缺帧数：" + missing + "；UDP 数据报数：" + received);
+                }
+                else
+                {
+                    v.Require(sumReceived == received, "radar_frames.csv 收包合计 = meta.radar.receivedPackets（" + sumReceived + "）");
+                    v.Require(sumMissing == missing, "radar_frames.csv 丢包合计 = meta.radar.missingPackets（" + sumMissing + "）");
+                    v.Note("雷达丢包率：" + (missing + received == 0 ? 0 : 100.0 * missing / (missing + received)).ToString("0.0000") +
+                           "%（含尾帧截断），排除尾帧后：" +
+                           (100.0 * GetDouble(radarObj, "lossRateExcludingTail", 0)).ToString("0.0000") +
+                           "%，尾帧 #" + (int)GetDouble(radarObj, "lastFrameNumber", 0) + " 收到 " +
+                           (int)GetDouble(radarObj, "lastFrameReceived", 0) + "/" +
+                           (int)GetDouble(radarObj, "lastFrameExpected", 0));
+                }
             }
 
             // ---------------- 时间轴质量 ----------------
@@ -366,6 +383,72 @@ namespace Acquire
             else v.Note("没有数据流，不检查 manifest 最后时间戳");
 
             return v;
+        }
+
+        private static void ValidateRadarPointCloud(TakeValidation v, string takeDir, string indexPath,
+                                                     int expectedFrames,
+                                                     Dictionary<string, List<ManifestEntry>> byStream)
+        {
+            if (!File.Exists(indexPath))
+            {
+                v.Fail("缺少 radar_pointcloud.csv");
+                return;
+            }
+            string[] lines = File.ReadAllLines(indexPath, Encoding.UTF8);
+            v.Require(lines.Length > 0 && lines[0] ==
+                "sequence,board_frame,status,board_timestamp_us,t_rel_ms,point_count,file",
+                "radar_pointcloud.csv 表头正确");
+            int count = 0;
+            bool filesOk = true;
+            for (int i = 1; i < lines.Length; i++)
+            {
+                if (lines[i].Trim().Length == 0) continue;
+                string[] parts = lines[i].Split(',');
+                if (parts.Length != 7) { v.Fail("radar_pointcloud.csv 第 " + (i + 1) + " 行列数不对"); return; }
+                if (!string.Equals(parts[2], "44344452", StringComparison.OrdinalIgnoreCase))
+                { v.Fail("SDK 点云索引含板端错误状态：" + parts[2]); return; }
+                int points;
+                if (!int.TryParse(parts[5], NumberStyles.Integer, CultureInfo.InvariantCulture, out points) || points < 0)
+                { v.Fail("SDK 点云点数无效：" + parts[5]); return; }
+                string relative = parts[6].Replace('/', Path.DirectorySeparatorChar);
+                string path = Path.Combine(takeDir, relative);
+                string error;
+                if (!InspectRadarNpy(path, points, out error))
+                { filesOk = false; v.Fail("雷达 NPY 校验失败：" + relative + "：" + error); break; }
+                count++;
+            }
+            v.Require(filesOk, filesOk ? "全部 radar/*.npy 为 little-endian float32 (N,6)" : "雷达 NPY 文件无效");
+            v.Require(count == expectedFrames, "radar_pointcloud.csv 行数 = meta.radar.frames（" + count + "）");
+            List<ManifestEntry> radarRows;
+            if (byStream.TryGetValue("radar", out radarRows))
+                v.Require(radarRows.Count == count, "manifest 中 radar 行数 = SDK 点云文件数（" + count + "）");
+        }
+
+        private static bool InspectRadarNpy(string path, int expectedRows, out string error)
+        {
+            error = "";
+            if (!File.Exists(path)) { error = "文件不存在"; return false; }
+            try
+            {
+                using (FileStream stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read))
+                using (BinaryReader reader = new BinaryReader(stream))
+                {
+                    byte[] magic = reader.ReadBytes(8);
+                    byte[] expected = { 0x93, (byte)'N', (byte)'U', (byte)'M', (byte)'P', (byte)'Y', 1, 0 };
+                    if (magic.Length != expected.Length) { error = "头部过短"; return false; }
+                    for (int i = 0; i < expected.Length; i++) if (magic[i] != expected[i]) { error = "不是 NPY v1.0"; return false; }
+                    ushort headerBytes = reader.ReadUInt16();
+                    string header = Encoding.ASCII.GetString(reader.ReadBytes(headerBytes));
+                    if (header.IndexOf("'descr': '<f4'", StringComparison.Ordinal) < 0 ||
+                        header.IndexOf("'fortran_order': False", StringComparison.Ordinal) < 0 ||
+                        header.IndexOf("(" + expectedRows.ToString(CultureInfo.InvariantCulture) + ", 6)", StringComparison.Ordinal) < 0)
+                    { error = "dtype/order/shape 不符合要求"; return false; }
+                    long expectedLength = 10L + headerBytes + expectedRows * 6L * 4L;
+                    if (stream.Length != expectedLength) { error = "文件长度与 shape 不一致"; return false; }
+                }
+                return true;
+            }
+            catch (Exception ex) { error = ex.Message; return false; }
         }
 
         /// <summary>内参必须能支撑点云复算：正焦距、主点在图像内、与实际深度分辨率一致。</summary>

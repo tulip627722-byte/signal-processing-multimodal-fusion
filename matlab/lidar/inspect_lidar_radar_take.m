@@ -6,20 +6,23 @@ function report = inspect_lidar_radar_take(takeDir, opts)
 %
 % The MID-70 files already contain Cartesian XYZ from the device SDK. This
 % function reads those XYZ values directly; it does not reconstruct them
-% from range/angle. ADT7880 points are different: they are generated from
-% radar_adc.mat by the existing FFT/CFAR/angle pipeline when processRadar
-% is enabled.
+% from range/angle. New ADT7880 SDK takes already contain board-generated
+% radar/*.npy point clouds; historical ADC takes use the FFT/CFAR pipeline.
 
 if nargin < 2, opts = struct(); end
 opts = defaults(opts);
 takeDir = char(string(takeDir));
 if ~isfolder(takeDir), error('Take directory does not exist: %s', takeDir); end
 
-required = {'meta.json','manifest.csv','radar_frames.csv','radar_adc.mat'};
+required = {'meta.json','manifest.csv'};
 for index = 1:numel(required)
     if ~isfile(fullfile(takeDir, required{index}))
         error('Missing required file %s in %s', required{index}, takeDir);
     end
+end
+if ~isfile(fullfile(takeDir, 'radar_pointcloud.csv')) && ...
+        ~isfile(fullfile(takeDir, 'radar_adc.mat'))
+    error('Missing radar_pointcloud.csv and radar_adc.mat in %s', takeDir);
 end
 lidarDir = fullfile(takeDir, 'lidar');
 lidarFiles = dir(fullfile(lidarDir, '*.bin'));
@@ -29,7 +32,20 @@ lidarFiles = lidarFiles(order);
 
 meta = jsondecode(fileread(fullfile(takeDir, 'meta.json')));
 manifest = readtable(fullfile(takeDir, 'manifest.csv'), 'TextType', 'string');
-radarFrames = readtable(fullfile(takeDir, 'radar_frames.csv'), 'TextType', 'string');
+radarFramePath = fullfile(takeDir, 'radar_frames.csv');
+if isfile(radarFramePath)
+    radarFrames = readtable(radarFramePath, 'TextType', 'string');
+else
+    radarFrames = table();
+end
+pointCloudMode = isfile(fullfile(takeDir, 'radar_pointcloud.csv'));
+if isempty(radarFrames) && pointCloudMode
+    pointCloudRows = readtable(fullfile(takeDir, 'radar_pointcloud.csv'), 'TextType', 'string');
+    count = height(pointCloudRows);
+    radarFrames = table(double(pointCloudRows.sequence), double(pointCloudRows.t_rel_ms), ...
+        double(pointCloudRows.t_rel_ms), ones(count,1), zeros(count,1), ...
+        'VariableNames', {'frame','first_packet_t_rel_ms','last_packet_t_rel_ms','received','missing'});
+end
 lidarRows = read_lidar_rows(takeDir, manifest, lidarFiles);
 pairs = pair_lidar_radar_frames(takeDir, opts.maxDeltaMs);
 
@@ -112,7 +128,11 @@ checks(end+1) = check_line(radarLossRateExcludingTail <= opts.maximumRadarLossRa
 [~, takeName] = fileparts(takeDir);
 fprintf('\n===== LiDAR + radar acquisition check: %s =====\n', takeName);
 fprintf('MID-70 data: native Cartesian XYZ + reflectivity (%s)\n', coordinateFrame);
-fprintf('ADT7880 data: raw ADC; point cloud requires FFT/CFAR/angle processing.\n');
+if pointCloudMode
+    fprintf('ADT7880 data: SDK board realtime point cloud (radar/*.npy).\n');
+else
+    fprintf('ADT7880 data: historical raw ADC; point cloud uses FFT/CFAR/angle processing.\n');
+end
 for index = 1:numel(checks), fprintf('%s\n', checks(index)); end
 fprintf('Sampled XYZ bounds [m]: X %.3f..%.3f, Y %.3f..%.3f, Z %.3f..%.3f\n', ...
     min_or_nan(points(:,1)), max_or_nan(points(:,1)), min_or_nan(points(:,2)), ...

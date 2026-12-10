@@ -1,46 +1,32 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.Threading;
 
 namespace Acquire
 {
+    /// <summary>空闲状态下直接预览板端 PDC v1/v2 点云，不保存文件。</summary>
     internal sealed class IdleRadarPreview : IDisposable
     {
-        private readonly LatestPreview<RadarCloudFrame> _preview = new LatestPreview<RadarCloudFrame>();
         private readonly Action<string> _log;
         private readonly object _gate = new object();
-        private RadarTransport _transport;
+        private Adt7880PointCloudReceiver _receiver;
         private SerialControl _serial;
-        private RadarPointCloudProcessor _processor;
-        private Stopwatch _clock;
+        private bool _streaming;
         private string _status = "未启动";
-        private long _packets;
-        private int _startFrame = -1;
-        private int _lastFrame = -1;
-        private double _firstPacketMs = double.NaN;
-        private double _lastPacketMs = double.NaN;
 
-        public IdleRadarPreview(Action<string> log)
-        {
-            _log = log ?? delegate { };
-        }
+        public IdleRadarPreview(Action<string> log) { _log = log ?? delegate { }; }
 
         public void Start(string localIp, int localPort, string boardIp)
         {
             Stop();
             try
             {
-                localIp = RadarNetwork.ValidateLocalAddress(localIp);
-                _clock = Stopwatch.StartNew();
-                _processor = new RadarPointCloudProcessor(_preview);
-                _transport = new RadarTransport();
-                _transport.RelativeClock = delegate { return _clock.Elapsed.TotalMilliseconds; };
-                _transport.Log += _log;
-                _transport.PacketReceived += HandlePacket;
-                _transport.OpenUdp(localIp, localPort, boardIp);
-                OpenSerialAndStart();
-                SetStatus("雷达空闲预览启动中（不保存）");
+                if (localIp != "0.0.0.0" || localPort != 5001 || boardIp != "192.168.221.2")
+                    throw new InvalidOperationException("板端实时点云固定监听 0.0.0.0:5001，来源 192.168.221.2");
+                RadarNetwork.ValidateLocalAddress("192.168.221.100");
+                _receiver = new Adt7880PointCloudReceiver(_log);
+                _receiver.Start();
+                SetStatus("仅监听 ADT7880 心跳/点云；正式采集时才发送 Stop/Start");
             }
             catch (Exception ex)
             {
@@ -50,107 +36,128 @@ namespace Acquire
             }
         }
 
-        private void OpenSerialAndStart()
-        {
-            List<PortCandidate> candidates = SerialControl.AutoCandidates();
-            if (candidates.Count == 0) throw new InvalidOperationException("未发现雷达控制串口");
-            foreach (PortCandidate candidate in candidates)
-            {
-                SerialControl serial = new SerialControl(_log);
-                string error;
-                if (!serial.TryOpen(candidate.Name, 115200, out error))
-                {
-                    serial.Dispose();
-                    continue;
-                }
-                if (!serial.SendStart())
-                {
-                    serial.Dispose();
-                    continue;
-                }
-                _serial = serial;
-                _log("毫米波空闲预览：已从 " + candidate.Name + " 发送 Start D000（只预览，不保存）");
-                return;
-            }
-            throw new InvalidOperationException("雷达控制串口均无法打开或发送 Start");
-        }
-
-        private void HandlePacket(TinyFramePacket packet, RadarStamp stamp)
-        {
-            if (packet.Type != TinyFrameCodec.TypeAdc || packet.Payload == null ||
-                packet.Payload.Length == 0 || packet.Payload.Length % 2048 != 0) return;
-            int chirps = packet.Payload.Length / 2048;
-            long logicalBase = (long)packet.Id * chirps;
-            int frameIndex = (int)(logicalBase / 2048);
-            if (_startFrame < 0) _startFrame = frameIndex;
-            _lastFrame = frameIndex;
-            if (double.IsNaN(_firstPacketMs)) _firstPacketMs = stamp.RelMs;
-            _lastPacketMs = stamp.RelMs;
-            Interlocked.Add(ref _packets, chirps);
-            RadarPointCloudProcessor processor = _processor;
-            if (processor == null) return;
-            for (int chirp = 0; chirp < chirps; chirp++)
-                processor.AddChirp(frameIndex, (int)((logicalBase + chirp) % 2048), packet.Payload,
-                    chirp * 2048, 2048, stamp.RelMs);
-            SetStatus("ADC 直连 PC 实时点云（不保存）");
-        }
-
         public RadarCloudFrame TakeFrame()
         {
-            return _preview.Take();
+            Adt7880PointCloudReceiver receiver = _receiver;
+            return receiver == null ? null : receiver.TakeFrame();
+        }
+
+        public bool IsStreaming { get { lock (_gate) return _streaming; } }
+
+        /// <summary>空闲界面显式启动实时点云；不创建 take，不写文件。</summary>
+        public bool StartRealtime(string serialPort, int baudRate, out string error)
+        {
+            error = null;
+            lock (_gate)
+            {
+                if (_streaming) return true;
+            }
+            if (_receiver == null)
+            {
+                error = "UDP 5001 监听尚未启动，请检查网卡 192.168.221.100/24";
+                SetStatus("实时预览启动失败：" + error);
+                return false;
+            }
+            if (string.IsNullOrWhiteSpace(serialPort))
+            {
+                error = "请选择 ADT7880 控制串口（通常为 CP210x COM3）";
+                SetStatus("实时预览启动失败：" + error);
+                return false;
+            }
+
+            SerialControl serial = new SerialControl(_log);
+            if (!serial.TryOpen(serialPort, baudRate, out error))
+            {
+                serial.Dispose();
+                SetStatus("实时预览启动失败：" + error);
+                return false;
+            }
+            try
+            {
+                if (!serial.SendStop()) throw new InvalidOperationException("无法发送 Stop D001");
+                SetStatus("实时预览：已发 Stop D001，正在排空旧会话");
+                Thread.Sleep(750);
+                if (!serial.SendStart()) throw new InvalidOperationException("无法发送 Start D000");
+                lock (_gate)
+                {
+                    _serial = serial;
+                    _streaming = true;
+                    _status = "实时预览：已发 Start D000，等待 LVDS READY / 完整点云";
+                }
+                _log("ADT7880 实时预览已启动：" + serialPort + "，等待 LVDS READY 和点云");
+                return true;
+            }
+            catch (Exception ex)
+            {
+                error = ex.Message;
+                try { serial.SendStop(); } catch { }
+                serial.Dispose();
+                SetStatus("实时预览启动失败：" + error);
+                return false;
+            }
+        }
+
+        public void StopRealtime() { StopRealtime(true); }
+
+        private void StopRealtime(bool sendStop)
+        {
+            SerialControl serial;
+            lock (_gate)
+            {
+                serial = _serial;
+                _serial = null;
+                _streaming = false;
+            }
+            if (serial != null)
+            {
+                if (sendStop) try { serial.SendStop(); } catch { }
+                try { serial.Dispose(); } catch { }
+                _log("ADT7880 实时预览已停止");
+            }
         }
 
         public void Snapshot(out double fps, out long packets, out string status)
         {
-            lock (_gate)
-            {
-                double span = (_lastPacketMs - _firstPacketMs) / 1000.0;
-                fps = span > 0 && _lastFrame > _startFrame ? (_lastFrame - _startFrame) / span : 0;
-                packets = Interlocked.Read(ref _packets);
-                status = _status;
-            }
-        }
-
-        public void Stop()
-        {
-            StopResources(true);
-            while (_preview.Take() != null) { }
-        }
-
-        private void StopResources(bool sendPause)
-        {
-            SerialControl serial = _serial;
-            _serial = null;
+            SerialControl serial;
+            lock (_gate) serial = _serial;
             if (serial != null)
             {
-                try { if (sendPause) serial.SendPause(); } catch { }
-                try { serial.Dispose(); } catch { }
+                List<string> lines = serial.ReadAvailableLines();
+                foreach (string line in lines)
+                {
+                    _log("UART RX " + line);
+                    if (line.IndexOf("LVDS READY", StringComparison.OrdinalIgnoreCase) >= 0)
+                        SetStatus("实时预览：LVDS READY，等待完整点云");
+                }
             }
-            RadarTransport transport = _transport;
-            _transport = null;
-            if (transport != null) try { transport.Dispose(); } catch { }
-            RadarPointCloudProcessor processor = _processor;
-            _processor = null;
-            if (processor != null) try { processor.Dispose(); } catch { }
-            lock (_gate)
+            Adt7880PointCloudReceiver receiver = _receiver;
+            if (receiver == null)
             {
-                _packets = 0;
-                _startFrame = -1;
-                _lastFrame = -1;
-                _firstPacketMs = double.NaN;
-                _lastPacketMs = double.NaN;
-                if (_status.IndexOf("失败", StringComparison.Ordinal) < 0) _status = "未启动";
+                fps = 0; packets = 0;
+                lock (_gate) status = _status;
+                return;
             }
+            bool online; long frames, missing, bad; string detail;
+            receiver.Snapshot(out online, out fps, out frames, out missing, out bad, out detail);
+            packets = frames;
+            string controlStatus;
+            bool streaming;
+            lock (_gate) { controlStatus = _status; streaming = _streaming; }
+            status = (streaming ? controlStatus + "；" : "") + detail +
+                "，帧 " + frames + "，缺 " + missing + "，坏 " + bad;
         }
 
-        private void SetStatus(string status)
+        public void Stop() { StopResources(true); }
+
+        private void StopResources(bool sendStop)
         {
-            lock (_gate) _status = status;
+            StopRealtime(sendStop);
+            Adt7880PointCloudReceiver receiver = _receiver; _receiver = null;
+            if (receiver != null) try { receiver.Dispose(); } catch { }
+            lock (_gate) if (_status.IndexOf("失败", StringComparison.Ordinal) < 0) _status = "未启动";
         }
 
-        public void Dispose()
-        {
-            Stop();
-        }
+        private void SetStatus(string value) { lock (_gate) _status = value; }
+        public void Dispose() { Stop(); }
     }
 }

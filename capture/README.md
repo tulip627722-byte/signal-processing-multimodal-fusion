@@ -5,7 +5,9 @@
 
 三种传感器彼此独立：RGB-D 相机、ADT7880 毫米波雷达或 MID-70 任意一路未启用、启动失败或没有数据时，程序会给出警告并继续记录其它可用传感器。`meta.json` 中的 `requested`、`available`、`startupError` 和 `warnings` 可用于判断每一路的实际采集状态；只有三路真实数据均有效时 `validForCalibration` 才为 `true`。
 
-毫米波提供两种互斥模式。默认“AC880 实时点云”严格沿用 `RealtimeRadarKit_Research_Lite` 的接线与流程：雷达网口接 AC880 PL、AC880 PS 接电脑，电脑网卡为 `192.168.221.100/24`，点云由 `192.168.221.2:5001` 回传；采集开始时发送 `Stop D001`，等待 750ms 后发送 `Start D000`，结束发送 `Stop D001`。切换到“ADC 原始直采”后才使用雷达直连电脑的 `192.168.220.x:8080` 并显示 ADC 距离谱。两种拓扑不能同时使用。Livox MID-70 预览严格按 `1000ms` 聚合刷新，原始 `.bin` 批次仍按采集线程无损写入。
+毫米波提供两种互斥模式。默认“ADT7880 SDK 实时点云”使用板端点云协议：电脑有线网卡为 `192.168.221.100/24`，程序监听 `0.0.0.0:5001`，只接受板端 `192.168.221.2`；采集开始时通过 CP210x 串口（115200 8N1）发送 `Stop D001`，等待 750ms 后发送 `Start D000`，结束发送 `Stop D001`。切换到“FPGA 诊断模式”后才使用 `192.168.220.10:8080` 与 `192.168.220.100` 的 DDR 批量回传拓扑。两种拓扑不能同时使用。Livox MID-70 预览严格按 `1000ms` 聚合刷新，原始 `.bin` 批次仍按采集线程无损写入。
+
+正式入口为 `app\bin\Acquire-realtime.exe`。MATLAB `compute_take` / `compute_all` 可直接读取 `radar_pointcloud.csv` 与 `radar\*.npy`，将板端格式 `[X Y Z 强度 径向速度 簇号]` 转为统一处理格式，并与 RGB-D、MID-70 对齐到 ADT7880 坐标系。
 
 ```
 D:\7880\Realtime\采集\
@@ -59,7 +61,7 @@ takes\20261026_173000_室内2米\
 
 ```powershell
 cd E:\leida\radar-camera-alignment\capture\app
-.\build.ps1
+.\build.ps1 -OutputName Acquire-realtime.exe
 .\export-lidar.ps1 -TakeDirectory "完整take目录" -Merged
 ```
 

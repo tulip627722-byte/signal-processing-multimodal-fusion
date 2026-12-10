@@ -303,9 +303,9 @@ namespace Acquire
         public RadarSummary Stop()
         {
             try { _transport.Dispose(); } catch { }
-            if (_previewProcessor != null && !_previewDisposed)
+            if ((_previewProcessor != null || _pointCloudProcessor != null) && !_previewDisposed)
             {
-                _previewProcessor.Dispose();
+                if (_previewProcessor != null) _previewProcessor.Dispose();
                 if (_pointCloudProcessor != null) _pointCloudProcessor.Dispose();
                 _previewDisposed = true;
             }

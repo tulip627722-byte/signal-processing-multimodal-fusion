@@ -18,6 +18,7 @@ namespace Acquire
     {
         private readonly Action<string> _log;
         private SerialPort _port;
+        private readonly StringBuilder _receiveLine = new StringBuilder();
 
         public SerialControl(Action<string> log)
         {
@@ -207,6 +208,42 @@ namespace Acquire
             }
         }
 
+        /// <summary>非阻塞读取板端 UART 文本行，供启动状态机识别 LVDS 训练结果。</summary>
+        public List<string> ReadAvailableLines()
+        {
+            List<string> lines = new List<string>();
+            SerialPort serial = _port;
+            if (serial == null || !serial.IsOpen) return lines;
+            try
+            {
+                int count = Math.Min(16384, serial.BytesToRead);
+                if (count <= 0) return lines;
+                byte[] bytes = new byte[count];
+                int read = serial.Read(bytes, 0, bytes.Length);
+                for (int i = 0; i < read; i++)
+                {
+                    byte value = bytes[i];
+                    if (value == 10)
+                    {
+                        string line = _receiveLine.ToString().Trim();
+                        _receiveLine.Length = 0;
+                        if (line.Length > 0) lines.Add(line);
+                    }
+                    else if (value != 13 && ((value >= 32 && value < 127) || value >= 128 || value == 9) &&
+                             _receiveLine.Length < 4096)
+                    {
+                        _receiveLine.Append((char)value);
+                    }
+                }
+            }
+            catch (TimeoutException) { }
+            catch (Exception ex)
+            {
+                if (_log != null) _log("UART 读取失败：" + ex.Message);
+            }
+            return lines;
+        }
+
         private static string ToHex(byte[] data)
         {
             StringBuilder sb = new StringBuilder(data.Length * 3);
@@ -223,6 +260,7 @@ namespace Acquire
             SerialPort serial = _port;
             _port = null;
             if (serial == null) return;
+            _receiveLine.Length = 0;
             try { if (serial.IsOpen) serial.Close(); } catch { }
             try { serial.Dispose(); } catch { }
         }

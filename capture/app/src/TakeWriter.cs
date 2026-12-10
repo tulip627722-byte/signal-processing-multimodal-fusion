@@ -26,6 +26,17 @@ namespace Acquire
         public string File;
     }
 
+    internal sealed class RadarPointCloudRow
+    {
+        public int Sequence;
+        public uint BoardFrame;
+        public uint Status;
+        public uint BoardTimestamp;
+        public double RelMs;
+        public int PointCount;
+        public string File;
+    }
+
     /// <summary>
     /// 一个 take 目录的产物管理：目录结构、manifest.csv、radar_frames.csv、depth_scale.txt、meta.json。
     /// 三路共用同一个 Timebase 换算 t_utc，manifest 落盘时按 t_rel_ms 排序。
@@ -37,6 +48,7 @@ namespace Acquire
         private readonly List<ManifestRow> _rows = new List<ManifestRow>();
         private readonly List<RadarFrameStat> _radarFrames = new List<RadarFrameStat>();
         private readonly List<LidarBatchRow> _lidarBatches = new List<LidarBatchRow>();
+        private readonly List<RadarPointCloudRow> _radarPointCloud = new List<RadarPointCloudRow>();
         private double? _depthScale;
 
         public string Directory { get; private set; }
@@ -44,6 +56,8 @@ namespace Acquire
         public string DepthDirectory { get; private set; }
         public string CloudDirectory { get; private set; }
         public string LidarDirectory { get; private set; }
+        public string RadarPointCloudDirectory { get; private set; }
+        private StreamWriter _radarPointCloudIndex;
 
         public TakeWriter(string rootDirectory, string takeName, Timebase tb)
         {
@@ -55,6 +69,7 @@ namespace Acquire
             DepthDirectory = Path.Combine(Directory, "depth");
             CloudDirectory = Path.Combine(Directory, "cloud");
             LidarDirectory = Path.Combine(Directory, "lidar");
+            RadarPointCloudDirectory = Path.Combine(Directory, "radar");
             System.IO.Directory.CreateDirectory(ColorDirectory);
             System.IO.Directory.CreateDirectory(DepthDirectory);
         }
@@ -123,6 +138,41 @@ namespace Acquire
                 System.IO.Directory.CreateDirectory(LidarDirectory);
         }
 
+        public void EnsureRadarPointCloudDirectory()
+        {
+            if (!System.IO.Directory.Exists(RadarPointCloudDirectory))
+                System.IO.Directory.CreateDirectory(RadarPointCloudDirectory);
+        }
+
+        public void CreateRadarPointCloudIndex()
+        {
+            lock (_gate)
+            {
+                if (_radarPointCloudIndex != null) return;
+                _radarPointCloudIndex = new StreamWriter(new FileStream(Path.Combine(Directory, "radar_pointcloud.csv"), FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false));
+                _radarPointCloudIndex.WriteLine("sequence,board_frame,status,board_timestamp_us,t_rel_ms,point_count,file");
+            }
+        }
+
+        public void AddRadarPointCloud(int sequence, uint boardFrame, uint status, uint boardTimestamp,
+            double relMs, string file, int pointCount)
+        {
+            lock (_gate)
+            {
+                RadarPointCloudRow row = new RadarPointCloudRow { Sequence=sequence, BoardFrame=boardFrame,
+                    Status=status, BoardTimestamp=boardTimestamp, RelMs=relMs, PointCount=pointCount,
+                    File="radar/"+file };
+                _radarPointCloud.Add(row);
+                if (_radarPointCloudIndex != null)
+                {
+                    _radarPointCloudIndex.WriteLine(string.Format(CultureInfo.InvariantCulture,
+                        "{0},{1},{2:X8},{3},{4:0.000},{5},{6}", sequence, boardFrame, status,
+                        boardTimestamp, relMs, pointCount, row.File));
+                    _radarPointCloudIndex.Flush();
+                }
+            }
+        }
+
         public void WriteDepthScale(double metersPerUnit)
         {
             lock (_gate) _depthScale = metersPerUnit;
@@ -138,19 +188,23 @@ namespace Acquire
             List<ManifestRow> rows;
             List<RadarFrameStat> frames;
             List<LidarBatchRow> lidarBatches;
+            List<RadarPointCloudRow> radarPointCloud;
             double? depthScale;
             lock (_gate)
             {
                 rows = new List<ManifestRow>(_rows);
                 frames = new List<RadarFrameStat>(_radarFrames);
                 lidarBatches = new List<LidarBatchRow>(_lidarBatches);
+                radarPointCloud = new List<RadarPointCloudRow>(_radarPointCloud);
+                if (_radarPointCloudIndex != null) { _radarPointCloudIndex.Flush(); _radarPointCloudIndex.Dispose(); _radarPointCloudIndex = null; }
                 depthScale = _depthScale;
             }
 
             rows.Sort(CompareRows);
             WriteManifest(rows);
-            WriteRadarFrames(frames);
+            WriteRadarFrames(frames, radarPointCloud);
             WriteLidarFrames(lidarBatches);
+            WriteRadarPointCloudFrames(radarPointCloud);
             if (meta != null) WriteMeta(meta);
             if (!depthScale.HasValue && !File.Exists(Path.Combine(Directory, "depth_scale.txt")))
             {
@@ -192,8 +246,26 @@ namespace Acquire
             File.WriteAllText(Path.Combine(Directory, "manifest.csv"), sb.ToString(), new UTF8Encoding(false));
         }
 
-        private void WriteRadarFrames(List<RadarFrameStat> frames)
+        private void WriteRadarFrames(List<RadarFrameStat> frames, List<RadarPointCloudRow> pointCloudRows)
         {
+            // SDK 点云索引是逐帧实时落盘的权威记录。旧构建曾出现收尾时
+            // radar_frames.csv 只有表头、但 radar_pointcloud.csv 与 NPY 完整的情况。
+            // 在这里用点云索引兜底，确保时间对齐和离线处理不丢失整段雷达时间轴。
+            if (frames.Count == 0 && pointCloudRows != null && pointCloudRows.Count > 0)
+            {
+                foreach (RadarPointCloudRow row in pointCloudRows)
+                {
+                    frames.Add(new RadarFrameStat
+                    {
+                        FrameNumber = row.Sequence,
+                        FirstRelMs = row.RelMs,
+                        LastRelMs = row.RelMs,
+                        Received = 1,
+                        Expected = 1,
+                        Missing = 0
+                    });
+                }
+            }
             frames.Sort(delegate(RadarFrameStat a, RadarFrameStat b) { return a.FrameNumber.CompareTo(b.FrameNumber); });
             StringBuilder sb = new StringBuilder(frames.Count * 48 + 64);
             sb.Append("frame,first_packet_t_rel_ms,last_packet_t_rel_ms,received,missing\r\n");
@@ -226,6 +298,25 @@ namespace Acquire
                 sb.Append(EscapeCsv(row.File)).Append("\r\n");
             }
             File.WriteAllText(Path.Combine(Directory, "lidar_frames.csv"), sb.ToString(), new UTF8Encoding(false));
+        }
+
+        private void WriteRadarPointCloudFrames(List<RadarPointCloudRow> rows)
+        {
+            if (rows.Count == 0) return;
+            rows.Sort(delegate(RadarPointCloudRow a, RadarPointCloudRow b) { return a.Sequence.CompareTo(b.Sequence); });
+            StringBuilder sb = new StringBuilder(rows.Count * 96 + 128);
+            sb.Append("sequence,board_frame,status,board_timestamp_us,t_rel_ms,point_count,file\r\n");
+            foreach (RadarPointCloudRow row in rows)
+            {
+                sb.Append(row.Sequence.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append(row.BoardFrame.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append(row.Status.ToString("X8", CultureInfo.InvariantCulture)).Append(',');
+                sb.Append(row.BoardTimestamp.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append(FormatRelMs(row.RelMs)).Append(',');
+                sb.Append(row.PointCount.ToString(CultureInfo.InvariantCulture)).Append(',');
+                sb.Append(EscapeCsv(row.File)).Append("\r\n");
+            }
+            File.WriteAllText(Path.Combine(Directory, "radar_pointcloud.csv"), sb.ToString(), new UTF8Encoding(false));
         }
 
         private void WriteMeta(JsonObject meta)

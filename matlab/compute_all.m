@@ -10,7 +10,7 @@ function compute_all(count, opts)
 % 「算过了」的判定（三条件同时成立才跳过）：
 %   1) results\<take>_res.mat 存在
 %   2) 里面的参数（stride / eps / minPts / floorZ）与本次一致
-%   3) res.mat 比源数据（radar_adc.mat / meta.json / align.csv）新
+%   3) res.mat 比源数据（radar_pointcloud.csv 或 radar_adc.mat）新
 % 任一条不满足就重算：参数改了就重算、重新采过数据也重算。
 
 if nargin < 1 || isempty(count), count = inf; end   % 默认：全部
@@ -60,7 +60,8 @@ list = dir(takesRoot);
 list = list([list.isdir]);
 list = list(~ismember({list.name}, {'.', '..', '_report'}));
 % 只处理真实采集目录，避免把同级的 FFT 结果目录当成 take。
-isTake = arrayfun(@(x) isfile(fullfile(x.folder, x.name, 'radar_adc.mat')) && ...
+isTake = arrayfun(@(x) (isfile(fullfile(x.folder, x.name, 'radar_adc.mat')) || ...
+                         isfile(fullfile(x.folder, x.name, 'radar_pointcloud.csv'))) && ...
                         isfile(fullfile(x.folder, x.name, 'meta.json')), list);
 list = list(isTake);
 [~, ord] = sort([list.datenum], 'descend');

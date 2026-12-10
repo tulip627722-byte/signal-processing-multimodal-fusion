@@ -124,14 +124,14 @@ take/
 
 ```powershell
 cd E:\leida\radar-camera-alignment\capture\app
-.\build.ps1
-.\bin\Acquire.exe
+.\build.ps1 -OutputName Acquire-realtime.exe
+.\bin\Acquire-realtime.exe
 ```
 
 无硬件四路全链路测试：
 
 ```powershell
-.\bin\Acquire.exe --self-test --delay 0 --duration 3 --fps 2
+.\bin\Acquire-realtime.exe --self-test --delay 0 --duration 3 --fps 2
 ```
 
 MATLAB 单组或批量处理：

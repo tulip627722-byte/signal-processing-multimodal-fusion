@@ -166,7 +166,7 @@ namespace Acquire
         private Point _dragStart;
         private bool _dragging;
 
-        public RadarPreviewControl() : base("ADT7880 / AC880 毫米波实时点云")
+        public RadarPreviewControl() : base("ADT7880 SDK 毫米波实时点云")
         {
             MouseDown += delegate(object sender, MouseEventArgs e) { if (e.Button == MouseButtons.Left) { _dragging = true; _dragStart = e.Location; } };
             MouseUp += delegate { _dragging = false; };
@@ -203,7 +203,7 @@ namespace Acquire
         public void SetPointCloudStatus(string state)
         {
             _cloud = null;
-            Detail = state ?? "等待 AC880 点云";
+            Detail = state ?? "等待 ADT7880 SDK 点云";
             Invalidate();
         }
 

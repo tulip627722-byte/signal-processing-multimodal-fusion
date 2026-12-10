@@ -11,8 +11,8 @@ namespace Acquire
 {
     internal sealed class MainForm : Form
     {
-        private ComboBox _cameraBox, _radarMode, _lidarMode;
-        private Button _refreshButton, _browseButton, _startButton, _stopButton, _alignButton, _installationButton;
+        private ComboBox _cameraBox, _radarMode, _radarSerial, _lidarMode;
+        private Button _refreshButton, _refreshRadarSerialButton, _radarLiveButton, _browseButton, _startButton, _stopButton, _alignButton, _installationButton;
         private Label _cameraInfo, _stateLabel, _detailLabel;
         private CheckBox _radarEnabled, _lidarEnabled, _saveCloud, _soundEnabled;
         private TextBox _localIp, _boardIp, _lidarCode, _labelBox, _outputBox, _logBox;
@@ -28,7 +28,6 @@ namespace Acquire
         private IdleCameraPreview _idleCameraPreview;
         private IdleLidarPreview _idleLidarPreview;
         private IdleRadarPreview _idleRadarPreview;
-        private Ac880PointCloudReceiver _radarCloudReceiver;
         private List<CameraOption> _cameras = new List<CameraOption>();
         private readonly bool _demoMode;
         private bool _closing, _wasBusy, _alignRunning, _probingCameras;
@@ -47,8 +46,6 @@ namespace Acquire
             _idleCameraPreview = new IdleCameraPreview(AppendLog);
             _idleLidarPreview = new IdleLidarPreview(AppendLog);
             _idleRadarPreview = new IdleRadarPreview(AppendLog);
-            _radarCloudReceiver = new Ac880PointCloudReceiver(AppendLog);
-            _radarCloudReceiver.Start();
             _cameraInfo.Text = "正在探测相机…";
             Shown += delegate
             {
@@ -94,21 +91,21 @@ namespace Acquire
 
             _radarEnabled = new CheckBox { Text = "ADT7880", Checked = true, Bounds = new Rectangle(12, 41, 88, 24) };
             _radarEnabled.CheckedChanged += delegate { RestartIdleRadarPreview(); }; config.Controls.Add(_radarEnabled);
-            _radarMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Bounds = new Rectangle(104, 40, 178, 25) };
-            _radarMode.Items.AddRange(new object[] { "ADC 直连 + PC 实时点云", "AC880 板端点云" });
+            _radarMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Bounds = new Rectangle(104, 40, 240, 25) };
+            _radarMode.Items.AddRange(new object[] { "ADT7880 SDK 实时点云", "FPGA 诊断模式（DDR 批量回传）" });
             _radarMode.SelectedIndex = 0;
             _radarMode.SelectedIndexChanged += delegate { UpdateRadarModeUi(); RestartIdleRadarPreview(); };
             config.Controls.Add(_radarMode);
-            _localIp = new TextBox { Text = "192.168.220.10", Bounds = new Rectangle(288, 40, 106, 25) }; config.Controls.Add(_localIp);
-            _localPort = Number(1, 65535, 8080, 400, 40, 64); config.Controls.Add(_localPort);
-            _boardIp = new TextBox { Text = "192.168.220.100", Bounds = new Rectangle(470, 40, 116, 25) }; config.Controls.Add(_boardIp);
+            _localIp = new TextBox { Text = RadarNetwork.SdkListenIp, Bounds = new Rectangle(350, 40, 106, 25), ReadOnly = true }; config.Controls.Add(_localIp);
+            _localPort = Number(1, 65535, 5001, 462, 40, 64); config.Controls.Add(_localPort);
+            _boardIp = new TextBox { Text = RadarNetwork.SdkBoardIp, Bounds = new Rectangle(532, 40, 116, 25), ReadOnly = true }; config.Controls.Add(_boardIp);
 
-            _lidarEnabled = new CheckBox { Text = "Livox MID-70", Checked = false, Bounds = new Rectangle(600, 41, 110, 24) };
+            _lidarEnabled = new CheckBox { Text = "Livox MID-70", Checked = false, Bounds = new Rectangle(660, 41, 110, 24) };
             _lidarEnabled.CheckedChanged += delegate { RestartIdleLidarPreview(); }; config.Controls.Add(_lidarEnabled);
-            _lidarMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Bounds = new Rectangle(712, 40, 138, 25) };
+            _lidarMode = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Bounds = new Rectangle(772, 40, 138, 25) };
             _lidarMode.Items.AddRange(new object[] { "模拟点云（无硬件）", "MID-70 真机" }); _lidarMode.SelectedIndex = 0;
             _lidarMode.SelectedIndexChanged += delegate { _lidarCode.Enabled = _lidarMode.SelectedIndex == 1; RestartIdleLidarPreview(); }; config.Controls.Add(_lidarMode);
-            _lidarCode = new TextBox { Bounds = new Rectangle(856, 40, 134, 25), Text = "", Enabled = false }; config.Controls.Add(_lidarCode);
+            _lidarCode = new TextBox { Bounds = new Rectangle(916, 40, 134, 25), Text = "", Enabled = false }; config.Controls.Add(_lidarCode);
             _lidarCode.Leave += delegate { RestartIdleLidarPreview(); };
 
             config.Controls.Add(MakeLabel("延迟", 12, 77, 34)); _delayBox = Number(0, 60, 3, 50, 73, 52); config.Controls.Add(_delayBox);
@@ -123,9 +120,17 @@ namespace Acquire
             config.Controls.Add(_depthMin); config.Controls.Add(MakeLabel("—", 408, 111, 20)); config.Controls.Add(_depthMax); config.Controls.Add(MakeLabel("m", 496, 111, 20));
             _installationButton = new Button { Text = "安装位置…", Bounds = new Rectangle(530, 106, 105, 28) };
             _installationButton.Click += delegate { ShowInstallationSettings(); }; config.Controls.Add(_installationButton);
+            config.Controls.Add(MakeLabel("雷达串口", 650, 111, 60));
+            _radarSerial = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, Bounds = new Rectangle(712, 107, 170, 25) };
+            config.Controls.Add(_radarSerial);
+            _refreshRadarSerialButton = new Button { Text = "刷新", Bounds = new Rectangle(888, 106, 54, 27) };
+            _refreshRadarSerialButton.Click += delegate { RefreshRadarSerials(); }; config.Controls.Add(_refreshRadarSerialButton);
+            RefreshRadarSerials();
 
             _startButton = new Button { Text = "开始同步采集", Bounds = new Rectangle(1010, 10, 180, 38), BackColor = Color.FromArgb(22, 125, 116), ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Font = new Font(Font, FontStyle.Bold) };
             _startButton.Click += delegate { StartCapture(false); }; config.Controls.Add(_startButton);
+            _radarLiveButton = new Button { Text = "启动雷达实时预览", Bounds = new Rectangle(1010, 57, 180, 30) };
+            _radarLiveButton.Click += delegate { ToggleRadarLivePreview(); }; config.Controls.Add(_radarLiveButton);
             _stopButton = new Button { Text = "停止并落盘", Bounds = new Rectangle(1198, 10, 180, 38), Enabled = false };
             _stopButton.Click += delegate { _controller.Stop(); }; config.Controls.Add(_stopButton);
             _alignButton = new Button { Text = "对齐未处理采集", Bounds = new Rectangle(1198, 57, 180, 30) };
@@ -246,10 +251,37 @@ namespace Acquire
         private void UpdateRadarModeUi()
         {
             if (_radarMode == null || _localIp == null) return;
-            bool adcMode = _radarMode.SelectedIndex == 0;
-            _localIp.Enabled = adcMode;
-            _localPort.Enabled = adcMode;
-            _boardIp.Enabled = adcMode;
+            bool fpgaMode = _radarMode.SelectedIndex == 1;
+            _localIp.Enabled = false;
+            _localPort.Enabled = false;
+            _boardIp.Enabled = false;
+            if (_radarMode.SelectedIndex == 0)
+            {
+                _localIp.Text = RadarNetwork.SdkListenIp; _localPort.Value = RadarNetwork.SdkPort; _boardIp.Text = RadarNetwork.SdkBoardIp;
+            }
+            else
+            {
+                _localIp.Text = RadarNetwork.FpgaHostIp; _localPort.Value = RadarNetwork.FpgaPort; _boardIp.Text = RadarNetwork.FpgaBoardIp;
+            }
+            if (_durationBox != null) _durationBox.Enabled = !fpgaMode;
+        }
+
+        private void RefreshRadarSerials()
+        {
+            if (_radarSerial == null) return;
+            string selected = _radarSerial.SelectedItem == null ? "" : _radarSerial.SelectedItem.ToString();
+            _radarSerial.Items.Clear();
+            List<PortCandidate> ports = SerialControl.ListPorts();
+            int preferred = -1;
+            for (int i = 0; i < ports.Count; i++)
+            {
+                _radarSerial.Items.Add(ports[i]);
+                string text = ports[i].ToString();
+                if (text.StartsWith(selected, StringComparison.OrdinalIgnoreCase)) preferred = i;
+                if (preferred < 0 && text.IndexOf("CP210", StringComparison.OrdinalIgnoreCase) >= 0) preferred = i;
+                if (preferred < 0 && ports[i].Name.Equals("COM3", StringComparison.OrdinalIgnoreCase)) preferred = i;
+            }
+            if (_radarSerial.Items.Count > 0) _radarSerial.SelectedIndex = preferred >= 0 ? preferred : 0;
         }
 
         private void RestartIdleRadarPreview()
@@ -257,8 +289,29 @@ namespace Acquire
             if (_idleRadarPreview == null) return;
             _idleRadarPreview.Stop();
             if (_closing || _demoMode || _controller == null || _controller.IsBusy || !_radarEnabled.Checked) return;
+            // 开发固件一开 Start 就会先采满 DDR；空闲界面只在实时流模式主动预览。
             if (_radarMode.SelectedIndex == 0)
                 _idleRadarPreview.Start(_localIp.Text.Trim(), (int)_localPort.Value, _boardIp.Text.Trim());
+        }
+
+        private void ToggleRadarLivePreview()
+        {
+            if (_idleRadarPreview == null || _controller == null || _controller.IsBusy) return;
+            if (_idleRadarPreview.IsStreaming)
+            {
+                _idleRadarPreview.StopRealtime();
+                _radarLiveButton.Text = "启动雷达实时预览";
+                return;
+            }
+            PortCandidate selected = _radarSerial == null ? null : _radarSerial.SelectedItem as PortCandidate;
+            string error = selected == null ? "请选择 ADT7880 控制串口（通常为 CP210x COM3）" : null;
+            if (selected == null || !_idleRadarPreview.StartRealtime(selected.Name, 115200, out error))
+            {
+                MessageBox.Show(this, string.IsNullOrEmpty(error) ? "无法启动雷达实时预览" : error,
+                    "实时预览启动失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+            _radarLiveButton.Text = "停止雷达实时预览";
         }
 
         private void StartDemo() { _delayBox.Value = 0; _durationBox.Value = 600; _soundEnabled.Checked = false; _labelBox.Text = "multiview-demo"; _lidarEnabled.Checked = true; _lidarMode.SelectedIndex = 0; StartCapture(true); }
@@ -266,33 +319,30 @@ namespace Acquire
         private void StartCapture(bool demo)
         {
             if (_controller.IsBusy) return;
-            bool ac880Mode = !demo && _radarEnabled.Checked && _radarMode.SelectedIndex == 1;
-            if (ac880Mode && (_radarCloudReceiver == null || !_radarCloudReceiver.PeerOnline))
-            {
-                MessageBox.Show(this,
-                    "没有收到 AC880 心跳（192.168.221.2:5001），不能开始实时点云采集。\r\n\r\n" +
-                    "请按 RealtimeRadarKit_Research_Lite README 检查：\r\n" +
-                    "1. AC880 使用该运行包的 BOOT.BIN / STEERING.BIN / CAPTURE.TXT；\r\n" +
-                    "2. 先开 AC880，PS 口接电脑，电脑网卡为 192.168.221.100/24；\r\n" +
-                    "3. 雷达网口接 AC880 PL 口，不是直接接电脑。",
-                    "AC880 未上线", MessageBoxButtons.OK, MessageBoxIcon.Warning);
-                return;
-            }
+            bool sdkModeSelected = !demo && _radarMode.SelectedIndex == 0;
+            bool sdkPointCloudMode = sdkModeSelected && _radarEnabled.Checked;
+            bool fpgaDevelopmentMode = !demo && _radarEnabled.Checked && _radarMode.SelectedIndex == 1;
             CameraOption option = _cameraBox.SelectedItem as CameraOption;
             if (demo && (option == null || !option.Available)) return;
             bool frameAlignment = !demo && _radarEnabled.Checked && _radarMode.SelectedIndex == 0 &&
                 _lidarEnabled.Checked && _lidarMode.SelectedIndex == 1 && option != null && option.Available &&
                 option.Kind != CameraKind.Null && option.HasDepth;
-            if (!demo && _radarEnabled.Checked && _radarMode.SelectedIndex == 0)
+            if (sdkModeSelected)
             {
                 List<string> alignmentErrors = new List<string>();
+                if (!_radarEnabled.Checked) alignmentErrors.Add("未启用 ADT7880 毫米波雷达");
                 if (option == null || !option.Available || option.Kind == CameraKind.Null) alignmentErrors.Add("未选择可用 RGB-D 相机");
-                else if (!option.HasDepth) alignmentErrors.Add("所选相机没有深度流");
+                else
+                {
+                    if (!option.HasColor) alignmentErrors.Add("所选相机没有彩色流");
+                    if (!option.HasDepth) alignmentErrors.Add("所选相机没有深度流");
+                }
                 if (!_lidarEnabled.Checked || _lidarMode.SelectedIndex != 1) alignmentErrors.Add("LiDAR 必须选择 MID-70 真机");
+                if (_radarSerial == null || !(_radarSerial.SelectedItem is PortCandidate)) alignmentErrors.Add("未选择 ADT7880 控制串口");
                 if (alignmentErrors.Count > 0)
                 {
-                    MessageBox.Show(this, "ADC 三传感器帧对齐不能启动：\r\n\r\n• " + string.Join("\r\n• ", alignmentErrors.ToArray()) +
-                        "\r\n\r\n请同时启用 ADT7880 ADC、MID-70 真机和带深度流的相机。", "传感器未就绪", MessageBoxButtons.OK, MessageBoxIcon.Warning);
+                    MessageBox.Show(this, "ADT7880 SDK 三传感器采集不能启动：\r\n\r\n• " + string.Join("\r\n• ", alignmentErrors.ToArray()) +
+                        "\r\n\r\n请同时启用 ADT7880 SDK、MID-70 真机和带彩色/深度流的 RGB-D 相机。", "传感器未就绪", MessageBoxButtons.OK, MessageBoxIcon.Warning);
                     return;
                 }
             }
@@ -323,7 +373,8 @@ namespace Acquire
             SessionOptions session = new SessionOptions
             {
                 OutputRoot = _outputBox.Text.Trim(), Label = _labelBox.Text.Trim(), DelaySeconds = (int)_delayBox.Value, DurationSeconds = (int)_durationBox.Value,
-                RadarEnabled = _radarEnabled.Checked, RadarSynthetic = demo, RadarAc880Mode = ac880Mode, LocalIp = demo ? "127.0.0.1" : _localIp.Text.Trim(), LocalPort = port, BoardIp = demo ? "" : _boardIp.Text.Trim(),
+                RadarEnabled = _radarEnabled.Checked, RadarSynthetic = demo, RadarSdkPointCloudMode = sdkPointCloudMode, RadarFpgaDevelopmentMode = fpgaDevelopmentMode, LocalIp = demo ? "127.0.0.1" : _localIp.Text.Trim(), LocalPort = port, BoardIp = demo ? "" : _boardIp.Text.Trim(),
+                SerialPortName = !demo && _radarSerial != null && _radarSerial.SelectedItem is PortCandidate ? ((PortCandidate)_radarSerial.SelectedItem).Name : "",
                 Camera = sessionCamera, SaveCloud = _saveCloud.Checked, SoundCues = _soundEnabled.Checked, SelfTest = demo && sessionCamera != null && sessionCamera.Kind == CameraKind.Null,
                 LidarEnabled = _lidarEnabled.Checked, LidarSynthetic = _lidarMode.SelectedIndex == 0, LidarBroadcastCode = _lidarCode.Text.Trim()
                 , CalibrationInstallation = _installation.Clone(), FrameAlignmentEnabled = frameAlignment
@@ -358,13 +409,6 @@ namespace Acquire
                 _idleCameraPreview.Snapshot(out displayedColorFps, out displayedDepthFps, out idlePreviewStatus);
             }
             if (camera != null) { _colorPreview.SetFrame(camera, displayedColorFps); _depthPreview.MinMeters = (double)_depthMin.Value; _depthPreview.MaxMeters = (double)_depthMax.Value; _depthPreview.SetFrame(camera, displayedDepthFps); }
-            bool radarCloudOnline;
-            double radarCloudFps;
-            long radarCloudFrames, radarCloudMissing, radarCloudBad;
-            string radarCloudStatus;
-            _radarCloudReceiver.Snapshot(out radarCloudOnline, out radarCloudFps, out radarCloudFrames,
-                out radarCloudMissing, out radarCloudBad, out radarCloudStatus);
-            RadarCloudFrame radarCloud = _radarCloudReceiver.TakeFrame();
             RadarCloudFrame pcRadarCloud = _controller.TakeRadarPointCloudPreview();
             double idleRadarFps = 0;
             long idleRadarPackets = 0;
@@ -376,17 +420,11 @@ namespace Acquire
                 _idleRadarPreview.Snapshot(out idleRadarFps, out idleRadarPackets, out idleRadarStatus);
             }
             RadarPreviewFrame radar = _controller.TakeRadarPreview();
-            bool usingAc880 = _radarMode.SelectedIndex == 1;
-            if (!usingAc880 && pcRadarCloud != null)
+            bool usingFpgaDevelopment = !_demoMode && _radarMode.SelectedIndex == 1;
+            if (pcRadarCloud != null)
                 _radarPreview.SetPointCloud(pcRadarCloud, s.RadarFps, "PC 端 FFT / CFAR / Bartlett / 聚类");
-            else if (usingAc880 && radarCloud != null)
-                _radarPreview.SetPointCloud(radarCloud, radarCloudFps, radarCloudStatus);
-            else if (usingAc880 && radarCloudOnline)
-                _radarPreview.SetPointCloudStatus(radarCloudStatus);
             else if (radar != null)
                 _radarPreview.SetFrame(radar, s.RadarFps);
-            else if (usingAc880)
-                _radarPreview.SetPointCloudStatus(radarCloudStatus);
             double displayedLidarRate = s.LidarFps;
             long displayedLidarPoints = s.LidarPoints;
             string displayedLidarStatus = s.LidarHealth;
@@ -408,20 +446,20 @@ namespace Acquire
             if (_wasBusy && idle && !string.IsNullOrEmpty(s.Error) && s.Error != _lastShownError && !_demoMode) { _lastShownError = s.Error; MessageBox.Show(this, FriendlyError(s.Error), "采集失败", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             if (_wasBusy && idle) { RestartIdleCameraPreview(); RestartIdleLidarPreview(); RestartIdleRadarPreview(); }
             _wasBusy = !idle; SetEditingEnabled(idle);
-            if (s.State == SessionState.Recording) { _progress.Value = Math.Min(100, (int)(s.ElapsedSeconds * 100 / Math.Max(1, (double)_durationBox.Value))); _detailLabel.Text = s.ElapsedSeconds.ToString("0.0") + " s  |  预览 " + s.PreviewLatencyMs.ToString("0") + " ms  |  覆盖 " + s.PreviewDropped; }
-            else { _progress.Value = 0; _detailLabel.Text = idle && !string.IsNullOrEmpty(idlePreviewStatus) ? idlePreviewStatus : (string.IsNullOrEmpty(s.Error) ? s.Message : "错误：" + FriendlyErrorTitle(s.Error)); }
-            _radarStatus.Text = usingAc880 && radarCloudOnline
-                ? "毫米波点云 " + radarCloudFps.ToString("0.0") + " FPS  帧 " + radarCloudFrames + "  缺 " + radarCloudMissing + "  坏 " + radarCloudBad
-                : "毫米波 PC 点云 / ADC " + (idle ? idleRadarFps : s.RadarFps).ToString("0.0") + " FPS  帧 " + s.RadarFrames + "  丢 " + s.RadarMissing + (s.RadarRestarts > 0 ? "  恢复 " + s.RadarRestarts : "") + (idle && !string.IsNullOrEmpty(idleRadarStatus) ? "  " + idleRadarStatus : "");
+            if (idle && _radarLiveButton != null)
+                _radarLiveButton.Text = _idleRadarPreview != null && _idleRadarPreview.IsStreaming ? "停止雷达实时预览" : "启动雷达实时预览";
+            if (s.State == SessionState.Recording) { _progress.Style = usingFpgaDevelopment ? ProgressBarStyle.Marquee : ProgressBarStyle.Continuous; if (!usingFpgaDevelopment) _progress.Value = Math.Min(100, (int)(s.ElapsedSeconds * 100 / Math.Max(1, (double)_durationBox.Value))); _detailLabel.Text = s.ElapsedSeconds.ToString("0.0") + " s  |  " + (usingFpgaDevelopment ? s.Message : "预览 " + s.PreviewLatencyMs.ToString("0") + " ms  |  覆盖 " + s.PreviewDropped); }
+            else { _progress.Style = ProgressBarStyle.Continuous; _progress.Value = 0; _detailLabel.Text = idle && !string.IsNullOrEmpty(idlePreviewStatus) ? idlePreviewStatus : (string.IsNullOrEmpty(s.Error) ? s.Message : "错误：" + FriendlyErrorTitle(s.Error)); }
+            _radarStatus.Text = "毫米波实时点云 / FPGA " + (idle ? idleRadarFps : s.RadarFps).ToString("0.0") + " FPS  帧 " + s.RadarFrames + "  包 " + s.RadarPackets + "  丢 " + s.RadarMissing + (s.RadarRestarts > 0 ? "  恢复 " + s.RadarRestarts : "") + (!idle && !string.IsNullOrEmpty(s.RadarHealth) ? "  " + s.RadarHealth : "") + (idle && !string.IsNullOrEmpty(idleRadarStatus) ? "  " + idleRadarStatus : "");
             _cameraStatus.Text = "RGB " + displayedColorFps.ToString("0.0") + " / Depth " + displayedDepthFps.ToString("0.0") + " FPS" + (idle ? "  预览" : "");
             _lidarStatus.Text = "MID-70 " + displayedLidarStatus + "  " + displayedLidarRate.ToString("0.0") + " 包/s  " + displayedLidarPoints.ToString("N0") + " 点";
-            _remainStatus.Text = s.State == SessionState.Recording ? "剩余 " + s.RemainingSeconds.ToString("0.0") + " s" : ShortPath(s.TakeDirectory);
+            _remainStatus.Text = s.State == SessionState.Recording ? (usingFpgaDevelopment ? "等待 FPGA 完整回传" : "剩余 " + s.RemainingSeconds.ToString("0.0") + " s") : ShortPath(s.TakeDirectory);
         }
 
         private void SetEditingEnabled(bool enabled)
         {
-            _startButton.Enabled = enabled; _stopButton.Enabled = !enabled; _cameraBox.Enabled = enabled; _refreshButton.Enabled = enabled; _radarEnabled.Enabled = enabled; _radarMode.Enabled = enabled; _lidarEnabled.Enabled = enabled; _lidarMode.Enabled = enabled;
-            _lidarCode.Enabled = enabled && _lidarMode.SelectedIndex == 1; _localIp.Enabled = enabled && _radarMode.SelectedIndex == 0; _localPort.Enabled = enabled && _radarMode.SelectedIndex == 0; _boardIp.Enabled = enabled && _radarMode.SelectedIndex == 0; _delayBox.Enabled = enabled; _durationBox.Enabled = enabled;
+            _startButton.Enabled = enabled; _stopButton.Enabled = !enabled; _radarLiveButton.Enabled = enabled && _radarEnabled.Checked && _radarMode.SelectedIndex == 0; _cameraBox.Enabled = enabled; _refreshButton.Enabled = enabled; _radarEnabled.Enabled = enabled; _radarMode.Enabled = enabled; _radarSerial.Enabled = enabled; _refreshRadarSerialButton.Enabled = enabled; _lidarEnabled.Enabled = enabled; _lidarMode.Enabled = enabled;
+            _lidarCode.Enabled = enabled && _lidarMode.SelectedIndex == 1; _localIp.Enabled = false; _localPort.Enabled = false; _boardIp.Enabled = false; _delayBox.Enabled = enabled; _durationBox.Enabled = enabled && (_demoMode || _radarMode.SelectedIndex == 0);
             _labelBox.Enabled = enabled; _outputBox.Enabled = enabled; _browseButton.Enabled = enabled; _saveCloud.Enabled = enabled; _soundEnabled.Enabled = enabled;
         }
 
@@ -456,7 +494,7 @@ namespace Acquire
         private void OnFormClosing(object sender, FormClosingEventArgs e)
         {
             if (_controller != null && _controller.IsBusy && !_demoMode && MessageBox.Show(this, "采集仍在进行，关闭会停止并落盘。继续？", "确认关闭", MessageBoxButtons.YesNo) != DialogResult.Yes) { e.Cancel = true; return; }
-            _closing = true; if (_timer != null) _timer.Stop(); if (_idleRadarPreview != null) try { _idleRadarPreview.Dispose(); } catch { } if (_radarCloudReceiver != null) try { _radarCloudReceiver.Dispose(); } catch { } if (_idleLidarPreview != null) try { _idleLidarPreview.Dispose(); } catch { } if (_idleCameraPreview != null) try { _idleCameraPreview.Dispose(); } catch { } if (_controller != null) try { _controller.Dispose(); } catch { }
+            _closing = true; if (_timer != null) _timer.Stop(); if (_idleRadarPreview != null) try { _idleRadarPreview.Dispose(); } catch { } if (_idleLidarPreview != null) try { _idleLidarPreview.Dispose(); } catch { } if (_idleCameraPreview != null) try { _idleCameraPreview.Dispose(); } catch { } if (_controller != null) try { _controller.Dispose(); } catch { }
         }
     }
 }

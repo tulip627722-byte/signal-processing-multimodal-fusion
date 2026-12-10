@@ -8,6 +8,14 @@ namespace Acquire
 {
     internal static class RadarNetwork
     {
+        public const string SdkHostIp = "192.168.221.100";
+        public const string SdkListenIp = "0.0.0.0";
+        public const string SdkBoardIp = "192.168.221.2";
+        public const int SdkPort = 5001;
+        public const string FpgaHostIp = "192.168.220.10";
+        public const string FpgaBoardIp = "192.168.220.100";
+        public const int FpgaPort = 8080;
+
         public static string ValidateLocalAddress(string requested)
         {
             if (string.IsNullOrWhiteSpace(requested) || requested == "0.0.0.0") return "";

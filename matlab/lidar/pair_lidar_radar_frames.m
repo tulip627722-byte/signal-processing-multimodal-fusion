@@ -18,8 +18,16 @@ else
 end
 if isfile(radarPath)
     radar = readtable(radarPath, 'TextType', 'string');
+else
+    radar = table();
+end
+if ~isempty(radar)
     radarTime = (double(radar.first_packet_t_rel_ms) + double(radar.last_packet_t_rel_ms)) / 2;
     radarFrame = double(radar.frame);
+elseif isfile(fullfile(takeDir, 'radar_pointcloud.csv'))
+    radar = readtable(fullfile(takeDir, 'radar_pointcloud.csv'), 'TextType', 'string');
+    radarTime = double(radar.t_rel_ms);
+    radarFrame = double(radar.sequence);
 else
     if ~isfile(manifestPath), error('Missing radar_frames.csv and manifest.csv: %s', takeDir); end
     if ~exist('manifest', 'var'), manifest = readtable(manifestPath, 'TextType', 'string'); end
