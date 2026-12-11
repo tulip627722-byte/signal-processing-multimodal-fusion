@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "sourceFrame": "livox_sensor",
+  "targetFrame": "rgb_optical",
+  "units": "m",
+  "rotation": [[0.06796993480754923,-0.8105794120163572,0.5816709592007102],[0.02751992001109937,-0.5812741785011929,-0.813242266123906],[0.9973077468689592,0.07128356208116835,-0.01720208743670354]],
+  "translation": [-2.4886524919243382,2.8847402431289857,-2.3442697687366545],
+  "direction": "P_rgb = rotation * P_lidar + translation",
+  "status": "candidate_review",
+  "source": "formal MID-70-radar composed with offline RGB-depth candidate"
+}

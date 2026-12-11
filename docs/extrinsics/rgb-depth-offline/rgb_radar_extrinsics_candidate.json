@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "sourceFrame": "rgb_optical",
+  "targetFrame": "adt7880_radar",
+  "units": "m",
+  "rotation": [[0.7970159920247317,0.6032825601316507,-0.02855978112370235],[0.07250006198159965,-0.04862224761657293,0.9961825224572939],[0.5995909017567702,-0.7960439872756491,-0.08249073192055782]],
+  "translation": [0.17623052397621061,2.6560105858665448,3.4501729881447472],
+  "direction": "P_radar = rotation * P_rgb + translation",
+  "status": "candidate_review",
+  "source": "offline RGB-depth candidate composed with formal depth-radar extrinsic"
+}

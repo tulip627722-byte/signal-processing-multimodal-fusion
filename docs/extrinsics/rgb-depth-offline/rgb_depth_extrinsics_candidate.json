@@ -1,0 +1,18 @@
+{
+  "version": 1,
+  "sourceFrame": "rgb_optical",
+  "targetFrame": "depth_camera_openni",
+  "units": "m",
+  "rgbAxes": "X right, Y down, Z forward",
+  "depthAxes": "X right, Y down, Z forward (after horizontal mirror correction)",
+  "rgbToDepthR": [[0.7970159920247317,0.6032825601316507,-0.02855978112370235],[-0.5995909017567702,0.7960439872756491,0.08249073192055782],[0.07250006198159965,-0.04862224761657293,0.9961825224572939]],
+  "rgbToDepthT": [0.18553052397621062,-3.3501729881447471,2.6623105858665448],
+  "direction": "P_depth = rgbToDepthR * P_rgb + rgbToDepthT",
+  "sampleCount": 48,
+  "medianNormalErrorDeg": 10.791954719659945,
+  "p95NormalErrorDeg": 106.21755856396531,
+  "medianPlaneOffsetErrorM": 0.889038669887694,
+  "p95PlaneOffsetErrorM": 4.6182593488497412,
+  "status": "candidate_review",
+  "note": "Offline candidate only; do not promote to formal calibration."
+}
