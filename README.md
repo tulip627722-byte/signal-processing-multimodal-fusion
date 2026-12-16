@@ -125,6 +125,25 @@ take/
 
 ## 四、快速运行
 
+### 直接下载完整运行包（推荐）
+
+不需要配置编译环境。前往 [GitHub Releases](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/releases/latest) 下载：
+
+- `Acquire-realtime-windows-x64-20261210.zip`：采集程序、相机/雷达/LiDAR 运行文件、Orbbec 驱动、CP210x 串口驱动和 VC++ x64 运行库。
+- `ADT7880-SD30-R5-BOOT-20261203.zip`：ADT7880 配套 SD 启动镜像；雷达已能从 `192.168.221.2:5001` 输出点云时不需要重复刷写。
+
+解压第一个压缩包，以管理员身份运行 `install-prerequisites.ps1`，然后运行 `Acquire-realtime.exe`。完整安装、接线、网卡和防火墙设置见 [运行包安装说明](releases/INSTALL.md)。
+
+没有硬件时可先验证运行包：
+
+```powershell
+.\Acquire-realtime.exe --self-test --delay 0 --duration 3 --fps 2
+```
+
+自检通过只表示软件和文件结构完整；真机验收仍需分别确认 Astra Pro、ADT7880 和 MID-70 都有真实数据。
+
+### 从源码构建
+
 采集程序（.NET Framework 4.0 / WinForms / x64，系统 `csc.exe` 构建）：
 
 ```powershell
