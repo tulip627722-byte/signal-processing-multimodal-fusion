@@ -4,10 +4,10 @@
 
 ## 下载
 
-从 [GitHub Releases](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/releases/latest) 下载：
+从 GitHub `main` 分支直接下载：
 
-1. `Acquire-realtime-windows-x64-20261210.zip`：必须下载，包含 Windows 上位机及全部 PC 端依赖。
-2. `ADT7880-SD30-R5-BOOT-20261203.zip`：仅当雷达没有兼容固件时下载。
+1. [Acquire-realtime-windows-x64-20261210.zip](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/raw/refs/heads/main/releases/Acquire-realtime-windows-x64-20261210.zip)：必须下载，包含 Windows 上位机及全部 PC 端依赖。
+2. [ADT7880-SD30-R5-BOOT-20261203.zip](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/raw/refs/heads/main/releases/ADT7880-SD30-R5-BOOT-20261203.zip)：仅当雷达没有兼容固件时下载。
 
 请完整解压，不要直接在 ZIP 内运行程序。
 
@@ -77,7 +77,7 @@
 
 ## 校验
 
-Release 页面提供每个下载文件的 SHA-256。下载后可执行：
+仓库中的 `releases/SHA256SUMS.txt` 提供每个下载文件的 SHA-256。下载后可执行：
 
 ```powershell
 Get-FileHash .\Acquire-realtime-windows-x64-20261210.zip -Algorithm SHA256

@@ -127,12 +127,12 @@ take/
 
 ### 直接下载完整运行包（推荐）
 
-不需要配置编译环境。前往 [GitHub Releases](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/releases/latest) 下载：
+不需要配置编译环境，直接下载：
 
-- `Acquire-realtime-windows-x64-20261210.zip`：采集程序、相机/雷达/LiDAR 运行文件、Orbbec 驱动、CP210x 串口驱动和 VC++ x64 运行库。
-- `ADT7880-SD30-R5-BOOT-20261203.zip`：ADT7880 配套 SD 启动镜像；雷达已能从 `192.168.221.2:5001` 输出点云时不需要重复刷写。
+- [完整采集程序与驱动](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/raw/refs/heads/main/releases/Acquire-realtime-windows-x64-20261210.zip)：采集程序、相机/雷达/LiDAR 运行文件、Orbbec 驱动、CP210x 串口驱动和 VC++ x64 运行库。
+- [ADT7880 SD 启动镜像](https://github.com/tulip627722-byte/signal-processing-multimodal-fusion/raw/refs/heads/main/releases/ADT7880-SD30-R5-BOOT-20261203.zip)：ADT7880 配套 SD 启动镜像；雷达已能从 `192.168.221.2:5001` 输出点云时不需要重复刷写。
 
-解压第一个压缩包，以管理员身份运行 `install-prerequisites.ps1`，然后运行 `Acquire-realtime.exe`。完整安装、接线、网卡和防火墙设置见 [运行包安装说明](releases/INSTALL.md)。
+解压第一个压缩包，以管理员身份运行 `install-prerequisites.ps1`，然后运行 `Acquire-realtime.exe`。完整安装、接线、网卡和防火墙设置见 [运行包安装说明](releases/INSTALL.md)，文件哈希见 [SHA-256 校验表](releases/SHA256SUMS.txt)。
 
 没有硬件时可先验证运行包：
 
